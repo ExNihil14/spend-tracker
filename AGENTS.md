@@ -62,6 +62,7 @@
 - UI готов только с базовой a11y: accessible-имя у полей, видимый `:focus-visible`.
 - Новые тесты — на публичный интерфейс (CLI/роутер/Store), не на внутренние структуры; usage-first.
 - Не фиксить баг без падающего регресс-теста: сначала красный тест, затем фикс «не трогая тест» (TDD; см. `D:\dev\docs\machine\MATTPOCOCK_SKILLS_AUDIT.md`).
+- Запрещён reward hacking: не ослаблять ассерты, не ставить `skip`/`xfail`, не мокать SUT; удаление теста — только с согласия owner и заменой покрытия.
 - Не менять сигнатуры ядра (`store.py`/`categorize.py`, копейки/fingerprint/очереди) без тикета и ревью;
   после AI-рефакторинга — `uv run python scripts/contract_delta.py check` (CI-блокер); при осознанном
   изменении — `snapshot` и baseline в том же коммите (дисциплина данных — `D:\dev\docs\machine\REVIEW_CHECKLIST.md`).
