@@ -266,6 +266,128 @@ def _expect(cond: bool, msg: str) -> None:
         raise ValueError(msg)
 
 
+def _int(value: object, field: str, minimum: int | None = None) -> int:
+    """Strict int: bool не проходит (isinstance(True, int) — ловушка allow-list)."""
+    _expect(type(value) is int, f"{field}: ожидается int")
+    if minimum is not None:
+        _expect(value >= minimum, f"{field}: ожидается int >= {minimum}")
+    return value
+
+
+def _iso_date(value: object, field: str) -> date:
+    """Реальная календарная дата; 9999-12-31 отвергаем (downstream +1 день = overflow)."""
+    _expect(isinstance(value, str) and _DATE_RE.fullmatch(value) is not None,
+            f"{field}: ожидается YYYY-MM-DD")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as e:
+        raise ValueError(f"{field}: неверная календарная дата") from e
+    _expect(parsed < date.max, f"{field}: 9999-12-31 не поддерживается (+1 день)")
+    return parsed
+
+
+def _validate_period(facts: dict) -> tuple[date, date]:
+    p = facts["period"]
+    start = _iso_date(p["start"], "period.start")
+    end = _iso_date(p["end"], "period.end")
+    _expect(start <= end, "period: start > end")
+    if p["month"] is not None:
+        _expect(p["month"] == p["start"][:7] == p["end"][:7],
+                "period.month: не совпадает с датами")
+        try:
+            m_start, m_end_excl = month_bounds(p["month"])
+            m_end = (date.fromisoformat(m_end_excl) - timedelta(days=1)).isoformat()
+        except (ValueError, OverflowError) as e:
+            raise ValueError("period.month: вне поддержки") from e
+        _expect(p["start"] == m_start and p["end"] == m_end,
+                "period: месяц должен быть полным календарным месяцем")
+    return start, end
+
+
+def _validate_daily(facts: dict, start: date, end: date) -> None:
+    prev: date | None = None
+    for d in facts["daily"]:
+        _int(d["sum"], "daily[].sum")
+        d_date = _iso_date(d["date"], "daily[].date")
+        _expect(start <= d_date <= end, "daily[]: дата вне периода")
+        _expect(prev is None or d_date > prev, "daily[]: даты должны возрастать без дублей")
+        prev = d_date
+
+
+def _validate_scope(facts: dict) -> None:
+    month = facts["period"]["month"]
+    cats = facts["categories"]
+    budgets = facts["budgets"]
+    unavailable = facts["unavailable"]
+    if month is None:
+        _expect(cats is None and budgets is None,
+                "range: categories/budgets должны быть null")
+        _expect(set(unavailable) == {"categories", "budgets"},
+                "range: unavailable должен содержать categories и budgets")
+    else:
+        _expect(isinstance(cats, list) and isinstance(budgets, list),
+                "month: categories/budgets должны быть списками")
+        _expect(unavailable == [], "month: unavailable должен быть пустым")
+
+
+def _validate_categories_budgets(facts: dict) -> None:
+    cats = facts["categories"]
+    if cats is not None:
+        for c in cats:
+            _int(c["sum"], "categories[].sum", 0)
+            _int(c["count"], "categories[].count", 0)
+            share = _int(c["share_bp"], "categories[].share_bp", 0)
+            _expect(share <= 10_000, "categories[].share_bp: 0..10000")
+    budgets = facts["budgets"]
+    if budgets is not None:
+        for b in budgets:
+            _int(b["limit"], "budgets[].limit", 0)
+            _int(b["spent"], "budgets[].spent")
+            _int(b["overrun"], "budgets[].overrun", 0)
+
+
+def _validate_foreign(facts: dict) -> None:
+    ex = facts["excluded_foreign"]
+    count = _int(ex["count"], "excluded_foreign.count", 0)
+    codes = ex["currencies"]
+    _expect(isinstance(codes, list)
+            and all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in codes),
+            "excluded_foreign.currencies: ISO 4217 (AAA)")
+    _expect(len(set(codes)) == len(codes), "excluded_foreign.currencies: дубли")
+    _expect(base_currency() not in codes, "excluded_foreign: base_currency в списке")
+    _expect((count == 0) == (not codes), "excluded_foreign: count/currencies несогласованы")
+    _expect(count >= len(codes), "excluded_foreign: count < числа кодов")
+
+
+def _validate_compare(facts: dict) -> None:
+    cmp_ = facts["compare"]
+    if cmp_ is None:
+        return
+    _int(cmp_["total"], "compare.total")
+    _expect(isinstance(cmp_["label"], str) and cmp_["label"], "compare.label: пусто")
+    prev: date | None = None
+    for d in cmp_["daily"]:
+        _expect(isinstance(d, dict) and set(d) == {"date", "sum"},
+                "compare.daily[]: неверный набор ключей")
+        _int(d["sum"], "compare.daily[].sum")
+        d_date = _iso_date(d["date"], "compare.daily[].date")
+        _expect(prev is None or d_date > prev,
+                "compare.daily[]: даты должны возрастать без дублей")
+        prev = d_date
+
+
+def _validate_strict(facts: dict) -> None:
+    """D-25..D-30, D-33, D-34: schema, cross-field consistency, bounds, bool/date hardening."""
+    _int(facts["total"], "total", 0)
+    _int(facts["tx_count"], "tx_count", 0)
+    start, end = _validate_period(facts)
+    _validate_daily(facts, start, end)
+    _validate_scope(facts)
+    _validate_categories_budgets(facts)
+    _validate_foreign(facts)
+    _validate_compare(facts)
+
+
 def validate_facts(facts: dict, taxonomy: Taxonomy | None = None) -> None:
     """Structural allow-list: exact keys, types, ISO dates, taxonomy category names."""
     tx = taxonomy or load_taxonomy()
@@ -332,3 +454,4 @@ def validate_facts(facts: dict, taxonomy: Taxonomy | None = None) -> None:
     _expect(isinstance(facts["unavailable"], list)
             and set(facts["unavailable"]) <= {"categories", "budgets"},
             "unavailable: список из categories/budgets")
+    _validate_strict(facts)
