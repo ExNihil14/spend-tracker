@@ -167,8 +167,9 @@ def anonymize_csv(  # noqa: C901 — см. cc_ratchet.py
     writer.writerows(out_rows)
 
     report = {
-        "anonymized": {name: kind for name, kind in zip(header, kinds) if kind},
-        "untouched": [name for name, kind in zip(header, kinds) if not kind and name.strip()],
+        "anonymized": {name: kind for name, kind in zip(header, kinds, strict=True) if kind},
+        "untouched": [name for name, kind in zip(header, kinds, strict=True)
+                      if not kind and name.strip()],
         "empty_headers": [i for i, name in enumerate(header) if not name.strip()],
         "unique": pseudonyms.unique,
         "rows_total": total,
@@ -228,7 +229,7 @@ def _find_header(ws, extra: set[str], scan: int = 10) -> tuple[int | None, list 
 
 
 def _label_columns(header: list, kinds: list, anonymized: dict, untouched: list) -> None:
-    for name, kind in zip(header, kinds):
+    for name, kind in zip(header, kinds, strict=True):
         label = _strip(name)
         if not label:
             continue

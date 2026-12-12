@@ -18,7 +18,7 @@ def _require_chromium() -> None:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             browser.close()
-    except Exception as exc:  # noqa: BLE001 — отсутствие браузера не должно красить unit-контур
+    except Exception as exc:
         message = f"Playwright chromium unavailable: {exc}"
         if os.environ.get("CI"):
             pytest.fail(f"{message}; CI e2e job must install chromium")

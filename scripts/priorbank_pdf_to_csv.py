@@ -36,10 +36,10 @@ def extract_rows(src: Path) -> list[list[str]]:
             if not any(tables):
                 tables = page.extract_tables(
                     table_settings={"vertical_strategy": "text", "horizontal_strategy": "text"})
-            for t in tables:
-                for row in t or []:
-                    if row and any((c or "").strip() for c in row):
-                        rows.append([(c or "").replace("\n", " ").strip() for c in row])
+            rows.extend(
+                [(c or "").replace("\n", " ").strip() for c in row]
+                for t in tables for row in t or []
+                if row and any((c or "").strip() for c in row))
     return rows
 
 

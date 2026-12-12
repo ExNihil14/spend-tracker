@@ -278,12 +278,12 @@ def env_warnings(baseline: dict, env: dict | None = None) -> list[str]:
     """Предупреждения о смене версий окружения против снимка (не FAIL: сдвиг объясняется версией)."""
     base_env = baseline.get("env") or {}
     env = env or env_info()
-    out: list[str] = []
-    for key in ("python", "sqlite"):
-        if base_env.get(key) and env.get(key) and base_env[key] != env[key]:
-            out.append(f"{key}: {base_env[key]} → {env[key]} — метрика может сдвинуться; "
-                       "осознанно пере-снять `snapshot`")
-    return out
+    return [
+        f"{key}: {base_env[key]} → {env[key]} — метрика может сдвинуться; "
+        "осознанно пере-снять `snapshot`"
+        for key in ("python", "sqlite")
+        if base_env.get(key) and env.get(key) and base_env[key] != env[key]
+    ]
 
 
 def _baseline_structure_failures(baseline: dict) -> list[str]:

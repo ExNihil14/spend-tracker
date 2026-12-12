@@ -132,7 +132,7 @@ def seed(db_path: Path, n: int, months: int = MONTHS) -> dict:  # noqa: C901 —
     weights = [w for _, w, _, _ in CATEGORIES]
     cats = [(c, lo, hi) for c, _, lo, hi in CATEGORIES]
     remaining = max(0, n - len(rows))
-    for i in range(remaining):
+    for _ in range(remaining):
         category, lo, hi = rng.choices(cats, weights=weights, k=1)[0]
         amount = rng.randint(lo, hi)
         negative = category != "income"

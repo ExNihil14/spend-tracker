@@ -331,10 +331,10 @@ def test_no_semantic_alpha_chips_in_templates():
     from pathlib import Path
 
     templates = Path(__file__).resolve().parents[1] / "src" / "spendtrack" / "templates"
-    bad = []
-    for path in templates.rglob("*.html"):
-        for m in re.finditer(r"\bbg-(?:warn|danger|accent|accent-2|info|income)(?:-bg)?/\d+", path.read_text(encoding="utf-8")):
-            bad.append(f"{path.name}:{m.group(0)}")
+    alpha_chip = re.compile(r"\bbg-(?:warn|danger|accent|accent-2|info|income)(?:-bg)?/\d+")
+    bad = [f"{path.name}:{m.group(0)}"
+           for path in templates.rglob("*.html")
+           for m in alpha_chip.finditer(path.read_text(encoding="utf-8"))]
     assert not bad, f"alpha-чипы семантических цветов в шаблонах: {bad}"
 
 

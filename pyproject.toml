@@ -34,8 +34,30 @@ line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
-# C901 включён; legacy-функции >10 помечены noqa, за ними следит scripts/cc_ratchet.py (--ignore-noqa)
-extend-select = ["C901"]
+# Поверх дефолтных E/F. C901: legacy-функции >10 помечены noqa, за ними следит
+# scripts/cc_ratchet.py (--ignore-noqa).
+extend-select = [
+    "C901",    # сложность функций
+    "I",       # порядок импортов
+    "UP",      # современный синтаксис под target-version
+    "B",       # вероятные баги (bugbear)
+    "SIM",     # упрощаемые конструкции
+    "C4",      # comprehensions
+    "PIE",     # лишний код
+    "RET",     # согласованные return
+    "PERF",    # очевидные потери производительности
+    "DTZ",     # naive datetime — только осознанно, с noqa и причиной
+    "BLE",     # слепой except — только осознанно, с noqa и причиной
+    "RUF100",  # неиспользуемые noqa
+    "W",       # пробелы/переводы строк
+]
+
+# SIM108: вложенный тернарник читается хуже if/else.
+ignore = ["SIM108"]
+
+[tool.ruff.lint.per-file-ignores]
+# В тестах naive-даты и широкие except — часть сценариев, а не дефект.
+"tests/**" = ["DTZ", "BLE"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10

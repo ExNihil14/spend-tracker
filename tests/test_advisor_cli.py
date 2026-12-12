@@ -8,7 +8,7 @@ import pytest
 from spendtrack.cli import main
 from spendtrack.store import Store
 
-MONTH = date.today().strftime("%Y-%m")  # noqa: DTZ011 - локальная дата в тесте
+MONTH = date.today().strftime("%Y-%m")
 
 
 @pytest.fixture()
