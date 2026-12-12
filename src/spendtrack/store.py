@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -57,16 +58,6 @@ def fmt_amount_signed(kopecks: int) -> str:
     return f"{sign}{abs(kopecks) / 100:.2f}"
 
 
-def _group_digits(digits: str) -> str:
-    """«155365» → «155 365» (неразрывные пробелы — число не рвётся переносом)."""
-    parts: list[str] = []
-    while len(digits) > 3:
-        parts.insert(0, digits[-3:])
-        digits = digits[:-3]
-    parts.insert(0, digits)
-    return "\u00a0".join(parts)
-
-
 _MONEY_SYMBOLS = MappingProxyType({"RUB": "₽", "BYN": "Br"})
 
 
@@ -91,7 +82,8 @@ def fmt_money(kopecks: int, currency: str | None = None, signed: bool = True) ->
     else:
         sign = "+" if signed else ""
     whole, frac = divmod(abs(int(kopecks)), 100)
-    return f"{sign}{_group_digits(str(whole))},{frac:02d} {currency_symbol(currency)}"
+    grouped = f"{whole:,}".replace(",", "\u00a0")  # неразрывные пробелы — число не рвётся переносом
+    return f"{sign}{grouped},{frac:02d} {currency_symbol(currency)}"
 
 
 _MONTHS_RU = ("", "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -175,17 +167,11 @@ def normalize_currency(value: str | None) -> str | None:
     if value is None:
         return None
     v = str(value).strip().upper().replace(" ", "").replace("\u00a0", "")
-    if not v:
-        return None
-    if v in _CURRENCY_ALIASES:
-        return _CURRENCY_ALIASES[v]
-    v = v.rstrip(".")
-    if v in _CURRENCY_ALIASES:
-        return _CURRENCY_ALIASES[v]
-    if len(v) == 3 and v.isascii() and v.isalpha():
-        return v
-    return None
-
+    bare = v.rstrip(".")
+    code = _CURRENCY_ALIASES.get(v) or _CURRENCY_ALIASES.get(bare)
+    if code:
+        return code
+    return bare if len(bare) == 3 and bare.isascii() and bare.isalpha() else None
 
 
 def _norm_desc(desc: str) -> str:
@@ -218,6 +204,37 @@ def month_bounds(month: str) -> tuple[str, str]:
     y, m = int(month[:4]), int(month[5:7])
     ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
     return f"{y:04d}-{m:02d}-01", f"{ny:04d}-{nm:02d}-01"
+
+
+def _parse_day(value: str, what: str = "дата") -> _date_cls:
+    """Реальный календарный день «ГГГГ-ММ-ДД» (ASCII-цифры, fullmatch), иначе ValueError."""
+    if not isinstance(value, str) or not _DATE_RE.fullmatch(value):
+        raise ValueError(f"{what} — формат ГГГГ-ММ-ДД")
+    try:
+        return _date_cls(int(value[:4]), int(value[5:7]), int(value[8:10]))
+    except ValueError:
+        raise ValueError(f"{what} — несуществующий день") from None
+
+
+def _tx_filters(month: str | None, category: str | None,
+                search: str | None) -> tuple[list[str], list[str]]:
+    """Общие фильтры списка/экспорта: (условия WHERE, параметры) — месяц, категория, поиск."""
+    where: list[str] = []
+    params: list[str] = []
+    if month:
+        where.append("date >= ? AND date < ?")
+        params.extend(month_bounds(month))
+    if category:
+        where.append("category=?")
+        params.append(category)
+    if search:
+        where.append("(description LIKE ? OR merchant LIKE ?)")
+        params.extend([f"%{search}%"] * 2)
+    return where, params
+
+
+def _where(conditions: list[str]) -> str:
+    return " WHERE " + " AND ".join(conditions) if conditions else ""
 
 
 def fingerprint(date: str, amount_kopecks: int, desc: str, account_anon: str, export_rowid: str,
@@ -439,13 +456,11 @@ class Store:
         S3 (wave5): кастомные индексы transactions, созданные вручную, пересборка НЕ восстанавливает —
         свои idx_* создаём мы, чужие придётся создать заново (осознанный предел).
         """
-        bad = self.conn.execute(
-            "SELECT COUNT(*) FROM transactions"
-            " WHERE date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'").fetchone()[0]
+        bad_dates = ("FROM transactions"
+                     " WHERE date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'")
+        bad = self.conn.execute(f"SELECT COUNT(*) {bad_dates}").fetchone()[0]
         if bad:
-            samples = [r[0] for r in self.conn.execute(
-                "SELECT date FROM transactions"
-                " WHERE date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' LIMIT 5")]
+            samples = [r[0] for r in self.conn.execute(f"SELECT date {bad_dates} LIMIT 5")]
             raise RuntimeError(
                 f"миграция v6: {bad} строк с датой вне формата YYYY-MM-DD (примеры: {samples}) — "
                 "исправьте данные и повторите; pre-migration-снимок лежит рядом с БД "
@@ -468,14 +483,9 @@ class Store:
                     "statement_order"]
         copy_cols = [c for c in new_cols if c in old_cols]
         # wave6 store S4: отсутствующие created/updated — литералы в INSERT (новые колонки NOT NULL)
-        insert_cols = list(copy_cols)
-        select_exprs = list(copy_cols)
-        for c in ("created", "updated"):
-            if c not in old_cols:
-                insert_cols.append(c)
-                select_exprs.append(now_sql)
-        cols = ", ".join(insert_cols)
-        exprs = ", ".join(select_exprs)
+        missing = [c for c in ("created", "updated") if c not in old_cols]
+        cols = ", ".join(copy_cols + missing)
+        exprs = ", ".join(copy_cols + [now_sql] * len(missing))
         self.conn.execute("ALTER TABLE transactions RENAME TO transactions_pre_v6")
         self.conn.execute(_TX_DDL)
         self.conn.execute(f"INSERT INTO transactions ({cols}) SELECT {exprs} FROM transactions_pre_v6")
@@ -485,15 +495,18 @@ class Store:
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_merchant ON transactions(merchant)")
         self._mark_migration(6)
 
-    def _migrate_v7(self) -> None:
-        """Цели/копилки (research 03.10): goals + append-only goal_allocations (STRICT+CHECK, FK RESTRICT).
-
-        Аддитивно: старые данные не трогаются. executescript не используется — он неявно
-        коммитит, ломая общий откат `_migrate`; DDL выполняется отдельными statements.
-        """
+    def _create_goal_tables(self) -> None:
+        """DDL целей по одному statement: executescript неявно коммитит и ломает откат `_migrate`."""
         for stmt in _GOALS_DDL.split(";"):
             if stmt.strip():
                 self.conn.execute(stmt)
+
+    def _migrate_v7(self) -> None:
+        """Цели/копилки (research 03.10): goals + append-only goal_allocations (STRICT+CHECK, FK RESTRICT).
+
+        Аддитивно: старые данные не трогаются.
+        """
+        self._create_goal_tables()
         self._mark_migration(7)
 
     def _migrate_v8(self) -> None:
@@ -516,9 +529,7 @@ class Store:
                 "исправьте их и запустите приложение снова (данные не тронуты)")
         self.conn.execute("DROP INDEX IF EXISTS idx_goal_alloc")
         self.conn.execute("ALTER TABLE goal_allocations RENAME TO goal_allocations_pre_v8")
-        for stmt in _GOALS_DDL.split(";"):
-            if stmt.strip():
-                self.conn.execute(stmt)
+        self._create_goal_tables()
         self.conn.execute(
             "INSERT INTO goal_allocations(id, goal_id, date, amount_kopecks, reverses_id, created_at)"
             " SELECT id, goal_id, date, amount_kopecks, reverses_id, created_at"
@@ -530,22 +541,13 @@ class Store:
         self._mark_migration(8)
 
     def _migrate_steps(self) -> None:
-        if self._user_version() < 1:
-            self._mark_migration(1)
-        if self._user_version() < 2:
-            self._migrate_v2()
-        if self._user_version() < 3:
-            self._migrate_v3()
-        if self._user_version() < 4:
-            self._mark_migration(4)  # таблица budgets создана в SCHEMA (аддитивно)
-        if self._user_version() < 5:
-            self._migrate_v5()
-        if self._user_version() < 6:
-            self._migrate_v6()
-        if self._user_version() < 7:
-            self._migrate_v7()
-        if self._user_version() < 8:
-            self._migrate_v8()
+        steps = {2: self._migrate_v2, 3: self._migrate_v3, 5: self._migrate_v5,
+                 6: self._migrate_v6, 7: self._migrate_v7, 8: self._migrate_v8}
+        for version in range(self._user_version() + 1, SCHEMA_VERSION + 1):
+            if version in steps:
+                steps[version]()
+            else:  # 1 (базовая схема) и 4 (budgets) созданы в SCHEMA — только отметка версии
+                self._mark_migration(version)
         self._ensure_pending_index()
 
     def _ensure_pending_index(self) -> None:
@@ -597,10 +599,8 @@ class Store:
     def close(self) -> None:
         # PRAGMA optimize перед закрытием короткоживущего соединения — рекомендованная схема SQLite
         # («usually a no-op … very fast»): обновляет статистику планировщика по факту запросов.
-        try:
+        with contextlib.suppress(sqlite3.Error):
             self.conn.execute("PRAGMA optimize")
-        except sqlite3.Error:
-            pass
         self.conn.close()
 
     # ---- account pseudonymization ----
@@ -653,12 +653,7 @@ class Store:
             else:
                 raise ValueError(
                     f"Неизвестная валюта: {currency!r} (ожидается ISO 4217, например RUB/USD/EUR)")
-        if not isinstance(date, str) or not _DATE_RE.fullmatch(date):
-            raise ValueError("дата — формат ГГГГ-ММ-ДД")
-        try:
-            datetime(int(date[:4]), int(date[5:7]), int(date[8:10]), tzinfo=UTC)
-        except ValueError:
-            raise ValueError("дата — несуществующий день") from None
+        _parse_day(date)
         fp = fingerprint(date, amount_kopecks, description, account_anon or "", export_rowid, code)
         existing = self.conn.execute("SELECT id FROM transactions WHERE fingerprint=?", (fp,)).fetchone()
         if existing:
@@ -781,31 +776,20 @@ class Store:
     def list_transactions(self, month: str | None = None, category: str | None = None,
                           needs_review: bool = False, limit: int = 500,
                           search: str | None = None, sort: str = "recent") -> list[dict]:
-        sql = "SELECT * FROM transactions WHERE 1=1"
-        params: list[str] = []
-        if month:
-            sql += " AND date >= ? AND date < ?"
-            params.extend(month_bounds(month))
-        if category:
-            sql += " AND category=?"
-            params.append(category)
-        if search:
-            sql += " AND (description LIKE ? OR merchant LIKE ?)"
-            like = f"%{search}%"
-            params.extend([like, like])
+        where, params = _tx_filters(month, category, search)
         if needs_review:
-            sql += " AND review_status='pending'"
-        if needs_review:
+            where.append("review_status='pending'")
             # «крупные сверху»: по модулю суммы (доходы и расходы вместе), дата ASC, id — tie-break
-            sql += " ORDER BY date ASC, ABS(amount_kopecks) DESC, id ASC LIMIT ?"
+            order = "date ASC, ABS(amount_kopecks) DESC, id ASC"
         elif sort == "amount":
             # «Крупные сначала»: по модулю суммы, свежие — при равенстве
-            sql += " ORDER BY ABS(amount_kopecks) DESC, date DESC, id DESC LIMIT ?"
+            order = "ABS(amount_kopecks) DESC, date DESC, id DESC"
         else:
             # recent: внутри дня — порядок строк выписки (statement_order), иначе id
-            sql += " ORDER BY date DESC, COALESCE(statement_order, id) DESC, id DESC LIMIT ?"
-        params.append(str(limit))
-        rows = self.conn.execute(sql, params).fetchall()
+            order = "date DESC, COALESCE(statement_order, id) DESC, id DESC"
+        rows = self.conn.execute(
+            f"SELECT * FROM transactions{_where(where)} ORDER BY {order} LIMIT ?",
+            [*params, str(limit)])
         return [dict(r) for r in rows]
 
     def export_transactions(self, month: str | None = None, category: str | None = None,
@@ -817,26 +801,15 @@ class Store:
         Материализует выборку в память: для личного трекера (десятки тысяч строк) это норма;
         стриминг под 100k+ — отдельная задача при появлении такого профиля.
         """
-        sql = "SELECT * FROM transactions WHERE 1=1"
-        params: list[str] = []
-        if month:
-            sql += " AND date >= ? AND date < ?"
-            params.extend(month_bounds(month))
-        if category:
-            sql += " AND category=?"
-            params.append(category)
-        if search:
-            sql += " AND (description LIKE ? OR merchant LIKE ?)"
-            like = f"%{search}%"
-            params.extend([like, like])
+        where, params = _tx_filters(month, category, search)
         if date_from:
-            sql += " AND date>=?"
+            where.append("date>=?")
             params.append(date_from)
         if date_to:
-            sql += " AND date<=?"
+            where.append("date<=?")
             params.append(date_to)
-        sql += " ORDER BY date ASC, id ASC"
-        rows = self.conn.execute(sql, params).fetchall()
+        rows = self.conn.execute(
+            f"SELECT * FROM transactions{_where(where)} ORDER BY date ASC, id ASC", params)
         return tuple(dict(r) for r in rows)
 
     def get_transaction(self, tx_id: int) -> dict | None:
@@ -859,25 +832,15 @@ class Store:
         Пагинация по датам (`date < after_date`), а не по строкам — дневные итоги и
         группировка не разрезаются. Сортировка внутри дня: statement_order, иначе id.
         """
-        where, params = [], []
-        if month:
-            where.append("date >= ? AND date < ?")
-            params.extend(month_bounds(month))
-        if category:
-            where.append("category=?")
-            params.append(category)
-        if search:
-            where.append("(description LIKE ? OR merchant LIKE ?)")
-            params.extend([f"%{search}%", f"%{search}%"])
+        where, params = _tx_filters(month, category, search)
         if after_date:
             where.append("date < ?")
             params.append(after_date)
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
 
         dates = [
             r["date"]
             for r in self.conn.execute(
-                f"SELECT DISTINCT date FROM transactions{clause} ORDER BY date DESC LIMIT ?",
+                f"SELECT DISTINCT date FROM transactions{_where(where)} ORDER BY date DESC LIMIT ?",
                 [*params, str(days + 1)],
             )
         ]
@@ -886,15 +849,14 @@ class Store:
         if not dates:
             return [], None, False
 
-        placeholders = ",".join("?" * len(dates))
         # Фильтры применяются и к выборке строк: дни выбраны по условию, но без этого
         # в страницу попадали ВСЕ операции этих дней (фильтр категории/поиска протекал).
-        rows_clause = clause + (" AND " if clause else " WHERE ") + f"date IN ({placeholders})"
+        where.append(f"date IN ({','.join('?' * len(dates))})")
         rows = self.conn.execute(
-            f"SELECT * FROM transactions{rows_clause}"
+            f"SELECT * FROM transactions{_where(where)}"
             " ORDER BY date DESC, COALESCE(statement_order, id) DESC, id DESC",
             [*params, *dates],
-        ).fetchall()
+        )
         return [dict(r) for r in rows], dates[-1], has_more
 
     # ---- category cache by merchant ----
@@ -1019,13 +981,7 @@ class Store:
 
         Проверка `archived` и INSERT — в одной `BEGIN IMMEDIATE`-транзакции (ревью wave5, S7: TOCTOU).
         """
-        if not isinstance(date, str) or not _DATE_RE.fullmatch(date):
-            raise ValueError("дата взноса — формат ГГГГ-ММ-ДД")
-        try:
-            d = datetime(int(date[:4]), int(date[5:7]), int(date[8:10]), tzinfo=UTC).date()
-        except ValueError:
-            raise ValueError("дата взноса — несуществующий день") from None
-        if d > _date_cls.today():  # noqa: DTZ011 — локальная дата намеренно (BYN-установки UTC+3)
+        if _parse_day(date, "дата взноса") > _date_cls.today():  # noqa: DTZ011 — локальная дата намеренно (BYN-установки UTC+3)
             raise ValueError("дата взноса — не в будущем")
         # wave5 №3: предел как у целей — иначе SUM(INTEGER) переполнялся и давал ложный 503
         if (not isinstance(amount_kopecks, int)

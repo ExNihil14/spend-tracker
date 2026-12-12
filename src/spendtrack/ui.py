@@ -1,7 +1,30 @@
-"""Общие UI-фрагменты htmx-ответов: OOB-элементы, не зависящие от домена."""
+"""Общий UI-слой роутеров: Jinja-окружение с хелперами форматирования и OOB-фрагменты htmx."""
 from __future__ import annotations
 
 from html import escape
+
+from fastapi.templating import Jinja2Templates
+
+from spendtrack.assets import static_url
+from spendtrack.cat_icons import cat_icon
+from spendtrack.colors import badge_text_color
+from spendtrack.config import PKG_DIR
+from spendtrack.store import (
+    conf_level,
+    currency_symbol,
+    delta_words,
+    fmt_date,
+    fmt_money,
+    fmt_month,
+)
+
+# Одно окружение на все роутеры: единый набор глобалов и общий кэш шаблонов.
+templates = Jinja2Templates(directory=PKG_DIR / "templates")
+templates.env.globals.update(
+    fmt_money=fmt_money, fmt_month=fmt_month, fmt_date=fmt_date, conf_level=conf_level,
+    delta_words=delta_words, badge_text=badge_text_color, static=static_url, cat_icon=cat_icon,
+    currency_symbol=currency_symbol,
+)
 
 
 def oob_toast(text: str) -> str:

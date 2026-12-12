@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sqlite3
 import sys
 import time
@@ -16,12 +15,43 @@ from spendtrack.config import base_currency
 from spendtrack.console import utf8_stdout
 from spendtrack.reports import confidence_calibration, report_month
 from spendtrack.security import _is_loopback_host
-from spendtrack.store import Store, fmt_amount, fmt_money, normalize_currency, parse_amount
+from spendtrack.store import (
+    Store,
+    fmt_amount,
+    fmt_money,
+    normalize_currency,
+    parse_amount,
+    valid_month,
+)
 from spendtrack.taxonomy import load_taxonomy
 
 
 def make_store() -> Store:
     return Store()
+
+
+def _print_json(data) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _latest_month(store: Store, default: str = "") -> str:
+    """Месяц последней транзакции («YYYY-MM»); пустая БД → месяц из `default`."""
+    row = store.conn.execute("SELECT MAX(date) m FROM transactions").fetchone()
+    return (row["m"] or default)[:7]
+
+
+def _config_dir_ready() -> bool:
+    """Создать каталог конфига; при сбое — подсказка в stderr и False."""
+    from spendtrack.config import ensure_config_dir
+
+    try:
+        ensure_config_dir()
+    except OSError as e:
+        print(f"не удалось создать каталог конфига: {e}", file=sys.stderr)
+        print("проверьте права на пользовательскую папку или задайте SPENDTRACK_CONFIG_DIR",
+              file=sys.stderr)
+        return False
+    return True
 
 
 def _currency_arg(value: str) -> str:
@@ -41,37 +71,30 @@ def cmd_add(args) -> int:
         print(f"не разобрана сумма: {args.amount!r} ({e})", file=sys.stderr)
         return 1
     store = make_store()
-    taxonomy = load_taxonomy()
+    merchant = args.description.upper()[:20]
     if args.category:
-        category, source = args.category, "manual"
-        confidence, category_llm, review_status = 1.0, None, "approved"
+        result = {"category": args.category, "source": "manual"}
     else:  # полный результат классификатора: очередь/предложение LLM не теряются
         result = categorize_transaction(
             {"date": args.date, "description": args.description, "amount_kopecks": amount,
-             "merchant": args.description.upper()[:20], "account_anon": None},
-            taxonomy, store,
+             "merchant": merchant, "account_anon": None},
+            load_taxonomy(), store,
         )
-        category = result["category"]
-        source = result.get("source", "llm")
-        confidence = result.get("confidence", 1.0)
-        category_llm = result.get("category_llm")
-        review_status = result.get("review_status", "approved")
+    category = result["category"]
+    review_status = result.get("review_status", "approved")
     tx_id = store.add_transaction(
         date=args.date, description=args.description, amount_kopecks=amount,
-        category=category, category_source=source, confidence=confidence,
-        category_llm=category_llm, review_status=review_status,
-        merchant=args.description.upper()[:20],
-        currency=args.currency,
+        category=category, category_source=result.get("source", "llm"),
+        confidence=result.get("confidence", 1.0), category_llm=result.get("category_llm"),
+        review_status=review_status, merchant=merchant, currency=args.currency,
     )
-    if tx_id:
-        queue = " [в очередь]" if review_status == "pending" else ""
-        base = base_currency()
-        shown = args.currency or base
-        cur = "" if shown == base else f" {shown}"
-        print(f"OK id={tx_id} {fmt_amount(amount)}{cur} {args.description} -> {category}{queue}")
-        return 0
-    print("dup (уже есть)")
-    return 4  # W2 ресёрча ошибок: отдельный код «штатный no-op» — скрипты отличают от ошибок (1)
+    if not tx_id:
+        print("dup (уже есть)")
+        return 4  # W2 ресёрча ошибок: отдельный код «штатный no-op» — скрипты отличают от ошибок (1)
+    queue = " [в очередь]" if review_status == "pending" else ""
+    cur = f" {args.currency}" if args.currency not in (None, base_currency()) else ""
+    print(f"OK id={tx_id} {fmt_amount(amount)}{cur} {args.description} -> {category}{queue}")
+    return 0
 
 
 def cmd_import(args) -> int:
@@ -84,7 +107,7 @@ def cmd_import(args) -> int:
     except ImportLimitError as e:  # лимиты импорта — понятный код 1
         print(f"ошибка импорта: {e}", file=sys.stderr)
         return 1
-    if getattr(args, "json", False):
+    if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif result["status"] == "format_error":
         print(f"ошибка импорта: {result['message']}", file=sys.stderr)
@@ -102,15 +125,12 @@ def cmd_ask(args) -> int:
     if not question:
         print("ask: пустой вопрос", file=sys.stderr)
         return 2
-    if args.month is not None and not re.fullmatch(r"\d{4}-\d{2}", args.month):
+    if args.month is not None and not valid_month(args.month):
         print("ask: --month ожидается YYYY-MM", file=sys.stderr)
         return 2
-    store = make_store()
-    tx = load_taxonomy()
     try:
         result, facts = _answer_question(
-            question, store, tx, today, month=args.month,
-        )
+            question, make_store(), load_taxonomy(), today, month=args.month)
     except ValueError as e:
         print(f"ask: {e}", file=sys.stderr)
         return 2
@@ -125,10 +145,7 @@ def cmd_ask(args) -> int:
 
 def cmd_report(args) -> int:
     store = make_store()
-    month = args.month
-    if not month:
-        row = store.conn.execute("SELECT MAX(date) m FROM transactions").fetchone()
-        month = (row["m"] or "")[:7]
+    month = args.month or _latest_month(store)
     report = report_month(store, month)
     print(f"== {month} | income {fmt_amount(report['income_k'])} | "
           f"expense {fmt_amount(report['expense_k'])} | balance {fmt_amount(report['balance_k'])}")
@@ -140,9 +157,7 @@ def cmd_report(args) -> int:
 
 
 def cmd_count(args) -> int:
-    store = make_store()
-    counts = store.counts()
-    print(json.dumps(counts, ensure_ascii=False))
+    print(json.dumps(make_store().counts(), ensure_ascii=False))
     return 0
 
 
@@ -179,12 +194,9 @@ def cmd_confidence(args) -> int:
 
 def cmd_budget(args) -> int:
     from spendtrack.reports import budgets_progress
-    from spendtrack.taxonomy import load_taxonomy
     store = make_store()
-    month = args.month
-    if not month:
-        row = store.conn.execute("SELECT MAX(date) m FROM transactions").fetchone()
-        month = (row["m"] or date.today().isoformat())[:7]  # noqa: DTZ011 — календарная ЛОКАЛЬНАЯ дата намеренно (UTC тут был багом, ревью web_api)
+    # календарная ЛОКАЛЬНАЯ дата намеренно (UTC тут был багом, ревью web_api)
+    month = args.month or _latest_month(store, default=date.today().isoformat())  # noqa: DTZ011
     items = budgets_progress(store, month, known={c.name for c in load_taxonomy().categories})
     print(f"== Бюджеты {month}")
     if not items:
@@ -206,7 +218,7 @@ def cmd_goal(args) -> int:
         rows = snap["goals"] + (snap["archived"] if args.all else [])
         if args.json:
             # O1 (wave5): журнал взносов НЕ вырезаем — архив не должен терять историю (даты/изъятия)
-            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            _print_json(rows)
             return 0
         if not rows:
             print('Целей нет. Создать: spendtrack goal add "Отпуск" --target 150000')
@@ -253,7 +265,7 @@ def cmd_recurring(args) -> int:
     store = make_store()
     summary = recurring_summary(store)
     if args.json:
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        _print_json(summary)
         return 0
     items = summary["subscriptions"]
     print(f"== Рекурринги/подписки: найдено {len(items)}, активных {summary['active_count']}, "
@@ -271,7 +283,7 @@ def cmd_suggest_rules(args) -> int:
     store = make_store()
     report = suggest_rules(store)
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        _print_json(report)
         return 0
     items = report["candidates"]
     print(f"== Предложения правил: решённых строк {report['decided_rows']}, кандидатов {len(items)}"
@@ -295,7 +307,7 @@ def cmd_digest(args) -> int:
     days = args.days if args.days is not None else DEFAULT_DAYS
     digest = build_digest(store, days=days)
     if args.json:
-        print(json.dumps(digest, ensure_ascii=False, indent=2))
+        _print_json(digest)
         return 0
     p = digest["period"]
     print(f"== Дайджест {p['from']} → {p['to']} ({p['days']} дн)")
@@ -367,7 +379,7 @@ def cmd_llm_status(args) -> int:
     from spendtrack.llm import llm_status
     status = llm_status()
     if args.json:
-        print(json.dumps(status, ensure_ascii=False, indent=2))
+        _print_json(status)
         return 0
     titles = {
         "off": "выключен",
@@ -421,14 +433,14 @@ def _usage_lines(usage: dict) -> list[str]:
 
 def cmd_doctor(args) -> int:
     from spendtrack.doctor import build_usage_summary, run_checks, usage_issue_url
-    details = bool(getattr(args, "details", False))
+    details = args.details
     report = run_checks(details=details, merchant_keys=details)
     usage = build_usage_summary() if args.share else None
     if usage is not None:
         report["usage"] = usage
         report["usage_issue_url"] = usage_issue_url(usage)
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        _print_json(report)
     else:
         print(f"doctor: {report['status'].upper()}")
         for c in report["checks"]:
@@ -465,13 +477,9 @@ def _lazy_backup_notice() -> None:
 
 def cmd_serve(args) -> int:
     """Веб-интерфейс: `spendtrack serve` (+ `--open` для браузера)."""
-    from spendtrack.config import ensure_config_dir, load_settings
+    from spendtrack.config import load_settings
 
-    try:
-        ensure_config_dir()
-    except OSError as e:
-        print(f"не удалось создать каталог конфига: {e}", file=sys.stderr)
-        print("проверьте права на пользовательскую папку или задайте SPENDTRACK_CONFIG_DIR", file=sys.stderr)
+    if not _config_dir_ready():
         return 1
     try:
         cfg = load_settings()
@@ -501,7 +509,6 @@ def cmd_serve(args) -> int:
     # Store открывается приложением позже, и первый снимок иначе не появлялся никогда
     try:
         from spendtrack.config import resolve_db_path
-        from spendtrack.store import Store
 
         Store(db_path=resolve_db_path()).close()
     except Exception as e:  # noqa: BLE001 — не мешаем запуску; сервер сообщит свою ошибку сам
@@ -515,19 +522,12 @@ def cmd_serve(args) -> int:
 def _cmd_capture_serve(args) -> int:
     """Отдельный capture-only listener для Tailscale Serve (не главный UI)."""
     from spendtrack.capture_gateway import _DEFAULT_CAPTURE_PORT, CaptureOnlyApp
-    from spendtrack.config import ensure_config_dir
 
-    try:
-        ensure_config_dir()
-    except OSError as e:
-        print(f"не удалось создать каталог конфига: {e}", file=sys.stderr)
-        print("проверьте права на пользовательскую папку или задайте SPENDTRACK_CONFIG_DIR",
-              file=sys.stderr)
+    if not _config_dir_ready():
         return 1
-    token_file = getattr(args, "token_file", None)
-    if token_file:
+    if args.token_file:
         try:
-            token = Path(token_file).read_text(encoding="utf-8").strip()
+            token = Path(args.token_file).read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError) as e:
             print(f"capture-serve: не удалось прочитать token file: {e}", file=sys.stderr)
             return 2
@@ -557,7 +557,7 @@ def cmd_paths(args) -> int:
     from spendtrack.config import paths_info
     info = paths_info()
     if args.json:
-        print(json.dumps(info, ensure_ascii=False, indent=2))
+        _print_json(info)
         return 0
     titles = {"mode": "режим", "package": "пакет", "config_dir": "конфиг",
               "data_dir": "данные", "db_path": "БД"}
@@ -570,7 +570,7 @@ def cmd_backup(args) -> int:
     """Бэкап БД (VACUUM INTO) + ротация [+ внешняя копия]; `--drill` — проверка восстановимости."""
     from spendtrack.backup import run_backup
     rc = run_backup(keep=args.keep, copy_to=args.copy_to, force=args.force)
-    if rc != 0 or not getattr(args, "drill", False):
+    if rc != 0 or not args.drill:
         return rc
     from spendtrack.restore_drill import run_restore_drill
     result = run_restore_drill()
@@ -604,15 +604,15 @@ def cmd_confirm(args) -> int:
     return 0 if ok else 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    utf8_stdout()
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="spendtrack", description="Трекер расходов")
     sub = p.add_subparsers(dest="cmd")
 
     a_add = sub.add_parser("add", help="-23.45 'milk'")
     a_add.add_argument("amount")
     a_add.add_argument("description")
-    a_add.add_argument("--date", default="2026-09-12")
+    a_add.add_argument("--date", type=_date_arg, default=date.today().isoformat(),  # noqa: DTZ011
+                       help="YYYY-MM-DD (по умолчанию сегодня, локальная дата)")
     a_add.add_argument("--category")
     a_add.add_argument("--currency", type=_currency_arg, default=None,
                        help="код валюты ISO 4217 (по умолчанию — базовая валюта из настроек)")
@@ -745,6 +745,12 @@ def main(argv: list[str] | None = None) -> int:
     a_paths.add_argument("--json", action="store_true", help="машинный вывод (JSON)")
     a_paths.set_defaults(fn=cmd_paths)
 
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    utf8_stdout()
+    p = _build_parser()
     args = p.parse_args(argv)
     if args.cmd and hasattr(args, "fn"):
         try:
