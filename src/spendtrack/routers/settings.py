@@ -5,22 +5,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
 
 from spendtrack import taxonomy_repo as repo
-from spendtrack.assets import static_url
-from spendtrack.cat_icons import cat_icon, sprite_icon_names
-from spendtrack.colors import badge_text_color
-from spendtrack.config import PKG_DIR
+from spendtrack.cat_icons import sprite_icon_names
 from spendtrack.deps import get_store
 from spendtrack.reports import BUDGET_EXCLUDED
-from spendtrack.store import Store, currency_symbol, fmt_amount, fmt_money
-from spendtrack.ui import oob_toast
+from spendtrack.store import Store, fmt_amount
+from spendtrack.ui import oob_toast, templates
 
 router = APIRouter()
-templates = Jinja2Templates(directory=PKG_DIR / "templates")
-templates.env.globals.update(fmt_money=fmt_money, badge_text=badge_text_color, static=static_url,
-                             cat_icon=cat_icon, currency_symbol=currency_symbol)
 
 # W1 ресёрча ошибок: битый/недоступный taxonomy.toml — «ошибка пользователя»: показываем баннер,
 # а не plain-500 (TOMLDecodeError ⊂ ValueError; OSError — нет файла/прав)

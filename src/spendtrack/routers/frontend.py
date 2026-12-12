@@ -7,11 +7,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
-from fastapi.templating import Jinja2Templates
 
-from spendtrack.assets import static_url
-from spendtrack.cat_icons import cat_icon
-from spendtrack.colors import badge_text_color
 from spendtrack.config import PKG_DIR, base_currency, load_settings
 from spendtrack.deps import get_store
 from spendtrack.digest import build_digest
@@ -24,26 +20,11 @@ from spendtrack.reports import (
     report_daily,
     report_month,
 )
-from spendtrack.store import (
-    Store,
-    conf_level,
-    currency_symbol,
-    delta_words,
-    fmt_amount,
-    fmt_date,
-    fmt_money,
-    fmt_month,
-    valid_month,
-)
+from spendtrack.store import Store, fmt_amount, valid_month
 from spendtrack.taxonomy import load_taxonomy
+from spendtrack.ui import templates
 
 router = APIRouter()
-templates = Jinja2Templates(directory=PKG_DIR / "templates")
-templates.env.globals.update(
-    fmt_money=fmt_money, fmt_month=fmt_month, fmt_date=fmt_date, conf_level=conf_level,
-    delta_words=delta_words, badge_text=badge_text_color, static=static_url, cat_icon=cat_icon,
-    currency_symbol=currency_symbol,
-)
 
 PAGE_DAYS = 31  # размер keyset-страницы списка транзакций (целыми днями)
 
@@ -64,15 +45,7 @@ def index(request: Request, store: Annotated[Store, Depends(get_store)], month: 
         transactions = store.list_transactions(month=current, category=category or None,
                                                search=q or None, sort=sort)
     group_days = sort == "recent"  # группировка только в хронологии (см. брейншторм 14.09)
-    day_totals: dict[str, int] = {}
-    day_fx: dict[str, int] = {}  # S (Astra 02.10): дни без базовой валюты — «только в валюте», а не «итог 0,00»
-    if group_days:
-        base = base_currency()
-        for t in transactions:
-            if ((t["currency"] or "").upper() or base) == base:  # итог базовой (K6 §J-2: зеркало SQL)
-                day_totals[t["date"]] = day_totals.get(t["date"], 0) + t["amount_kopecks"]
-            else:
-                day_fx[t["date"]] = day_fx.get(t["date"], 0) + 1
+    day_totals, day_fx = _day_totals(transactions if group_days else [])
     pending = store.queued_for_review()
     report = report_month(store, current)
     totals = categories_with_totals(store, current)
@@ -120,6 +93,30 @@ def goals_page(request: Request, store: Annotated[Store, Depends(get_store)]):
     return templates.TemplateResponse(request, "goals.html", goals_snapshot(store))
 
 
+def _day_totals(rows: list[dict]) -> tuple[dict[str, int], dict[str, int]]:
+    """Итоги по дням: (сумма в базовой валюте, число валютных операций).
+
+    Вторая часть — S (Astra 02.10): день без базовой валюты показывается «только в валюте»,
+    а не ложным «итог 0,00».
+    """
+    base = base_currency()
+    totals: dict[str, int] = {}
+    foreign: dict[str, int] = {}
+    for t in rows:
+        if ((t["currency"] or "").upper() or base) == base:  # итог базовой (K6 §J-2: зеркало SQL)
+            totals[t["date"]] = totals.get(t["date"], 0) + t["amount_kopecks"]
+        else:
+            foreign[t["date"]] = foreign.get(t["date"], 0) + 1
+    return totals, foreign
+
+
+def _export_rows(store: Store, month: str | None, category: str | None,
+                 q: str | None) -> tuple[dict, ...]:
+    """Строки текущего фильтра списка для выгрузки; невалидный месяц — без фильтра месяца."""
+    return store.export_transactions(month=month if valid_month(month) else None,
+                                     category=category or None, search=q or None)
+
+
 @router.get("/export.csv")
 def export_csv(store: Annotated[Store, Depends(get_store)], month: str | None = None, category: str | None = None,
                q: str | None = None):
@@ -127,10 +124,8 @@ def export_csv(store: Annotated[Store, Depends(get_store)], month: str | None = 
 
     Произвольный диапазон дат (`--from/--to`) доступен только в CLI.
     """
-    txs = store.export_transactions(month=month if valid_month(month) else None,
-                                    category=category or None, search=q or None)
     return Response(
-        csv_bytes(txs),
+        csv_bytes(_export_rows(store, month, category, q)),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{export_filename("csv")}"'},
     )
@@ -140,10 +135,8 @@ def export_csv(store: Annotated[Store, Depends(get_store)], month: str | None = 
 def export_xlsx(store: Annotated[Store, Depends(get_store)], month: str | None = None, category: str | None = None,
                 q: str | None = None):
     """Та же выгрузка в XLSX (нативные дата/число, автофильтр)."""
-    txs = store.export_transactions(month=month if valid_month(month) else None,
-                                    category=category or None, search=q or None)
     buf = io.BytesIO()
-    write_xlsx(txs, buf)
+    write_xlsx(_export_rows(store, month, category, q), buf)
     return Response(
         buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -257,14 +250,7 @@ def more_rows(request: Request, store: Annotated[Store, Depends(get_store)], mon
     rows, next_after, has_more = store.list_transactions_days(
         month=month or None, category=category or None, search=q or None,
         days=days, after_date=after or None)
-    day_totals: dict[str, int] = {}
-    day_fx: dict[str, int] = {}  # S (Astra 02.10): «только в валюте» вместо ложного «итог 0,00»
-    base = base_currency()
-    for t in rows:
-        if ((t["currency"] or "").upper() or base) == base:  # итог базовой (K6 §J-2: зеркало SQL)
-            day_totals[t["date"]] = day_totals.get(t["date"], 0) + t["amount_kopecks"]
-        else:
-            day_fx[t["date"]] = day_fx.get(t["date"], 0) + 1
+    day_totals, day_fx = _day_totals(rows)
     cats = {c.name: c.color for c in taxonomy.categories}
     return templates.TemplateResponse(
         request, "partials/tx_rows.html",
@@ -288,14 +274,9 @@ def _resolve_month(store: Store, month: str | None, delta: int) -> str:
     Невалидные входы не роняют страницу (аудит 24.09): `?month=abc` и мусорный MAX(date)
     из старых импортов больше не дают 500 на `/` и `/dashboard`.
     """
-    import datetime as dt
-    if valid_month(month):
-        base = dt.date(int(month[:4]), int(month[5:7]), 1)
-    else:
+    if not valid_month(month):
         row = store.conn.execute("SELECT MAX(date) m FROM transactions").fetchone()
-        m = (row["m"] or "")[:7]
-        base = (dt.date.fromisoformat(m + "-01") if valid_month(m)
-                else dt.datetime.now(tz=dt.UTC).date().replace(day=1))
-    target = base.replace(year=base.year + ((base.month - 1 + delta) // 12),
-                          month=(base.month - 1 + delta) % 12 + 1)
-    return target.strftime("%Y-%m")
+        month = (row["m"] or "")[:7]
+        if not valid_month(month):
+            month = datetime.now(UTC).strftime("%Y-%m")
+    return _shift_month(month, delta)

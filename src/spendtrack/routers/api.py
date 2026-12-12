@@ -9,17 +9,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 
 from spendtrack import errors
-from spendtrack.assets import static_url
-from spendtrack.cat_icons import cat_icon
 from spendtrack.categorize import categorize_transaction
-from spendtrack.colors import badge_text_color
-from spendtrack.config import PKG_DIR, base_currency
+from spendtrack.config import base_currency
 from spendtrack.csv_import import (
     MAX_AMOUNT_KOPECKS,
     MAX_CSV_BYTES,
@@ -32,27 +28,39 @@ from spendtrack.goals import goals_snapshot
 from spendtrack.reports import budgets_progress
 from spendtrack.store import (
     Store,
-    conf_level,
-    currency_symbol,
     fingerprint,
     fmt_amount,
-    fmt_date,
     fmt_money,
-    fmt_month,
     normalize_currency,
     parse_amount,
     valid_month,
 )
 from spendtrack.taxonomy import load_taxonomy
-from spendtrack.ui import oob_toast
+from spendtrack.ui import oob_toast, templates
 
 router = APIRouter()
-templates = Jinja2Templates(directory=PKG_DIR / "templates")
-templates.env.globals.update(
-    fmt_money=fmt_money, fmt_month=fmt_month, fmt_date=fmt_date, conf_level=conf_level,
-    badge_text=badge_text_color, static=static_url, cat_icon=cat_icon,
-    currency_symbol=currency_symbol,
-)
+
+
+def _optional_currency(value: str | None) -> str | None:
+    """Валидатор поля currency: пусто → None (базовая валюта резолвится в Store), иначе ISO-код."""
+    if value is None or not str(value).strip():
+        return None
+    code = normalize_currency(value)
+    if code is None:
+        raise ValueError("Неизвестная валюта (ожидается код ISO 4217, например RUB/USD/EUR)")
+    return code
+
+
+def _is_hx(request: Request) -> bool:
+    return request.headers.get("hx-request", "").lower() == "true"
+
+
+def _content_length(request: Request) -> int:
+    """Заявленный размер тела; отсутствующий/мусорный заголовок — 0 (лимит проверит парсер)."""
+    try:
+        return int(request.headers.get("content-length") or 0)
+    except ValueError:
+        return 0
 
 
 class TxIn(BaseModel):
@@ -87,15 +95,7 @@ class TxIn(BaseModel):
                 f"сумма сверх лимита на операцию (до {fmt_money(MAX_AMOUNT_KOPECKS, signed=False)})")
         return v
 
-    @field_validator("currency")
-    @classmethod
-    def _valid_currency(cls, value: str | None) -> str | None:
-        if value is None or not str(value).strip():
-            return None  # пусто → базовая валюта настроек (резолвится в Store)
-        code = normalize_currency(value)
-        if code is None:
-            raise ValueError("Неизвестная валюта (ожидается код ISO 4217, например RUB/USD/EUR)")
-        return code
+    _valid_currency = field_validator("currency")(_optional_currency)
 
 
 class ConfirmIn(BaseModel):
@@ -121,15 +121,7 @@ class GoalIn(BaseModel):
             raise ValueError(f"сумма цели — больше нуля и до {fmt_money(MAX_AMOUNT_KOPECKS, signed=False)}")
         return v
 
-    @field_validator("currency")
-    @classmethod
-    def _valid_goal_currency(cls, value: str | None) -> str | None:
-        if value is None or not str(value).strip():
-            return None  # пусто → базовая валюта настроек (резолвится в Store)
-        code = normalize_currency(value)
-        if code is None:
-            raise ValueError("Неизвестная валюта (ожидается код ISO 4217, например RUB/BYN)")
-        return code
+    _valid_currency = field_validator("currency")(_optional_currency)
 
 
 class ImportIn(BaseModel):
@@ -173,13 +165,9 @@ async def _json_payload[T: BaseModel](request: Request, model: type[T]) -> T:
 
 def _capture_fingerprint(tx: TxIn, amount: int, account_anon: str | None) -> str:
     """Отпечаток входного payload для replay; category/LLM в него не входят намеренно."""
-    code = normalize_currency(tx.currency)
-    if code is None:
-        code = base_currency()
-    return fingerprint(
-        tx.date, amount, tx.description, account_anon or "",
-        f"capture:{tx.client_id}", code,
-    )
+    code = normalize_currency(tx.currency) or base_currency()
+    return fingerprint(tx.date, amount, tx.description, account_anon or "",
+                       f"capture:{tx.client_id}", code)
 
 
 def _capture_state(
@@ -202,7 +190,7 @@ def _capture_state(
 
 def _client_id_conflict(store: Store, tx: TxIn, request: Request) -> HTMLResponse:
     """client_id занят другим payload: htmx-фрагмент или JSON 409."""
-    if request.headers.get("hx-request", "").lower() == "true":
+    if _is_hx(request):
         desc = escape(tx.description)
         return HTMLResponse(
             f'<p class="text-accent">Не добавлено: {desc} — этот client_id уже использован.</p>'
@@ -215,7 +203,7 @@ def _capture_replay_response(
     store: Store, tx: TxIn, existing: dict, request: Request
 ) -> HTMLResponse | dict:
     """Повтор после потерянного ответа: тот же tx_id, без второй строки и рекатегоризации."""
-    if request.headers.get("hx-request", "").lower() == "true":
+    if _is_hx(request):
         desc = escape(tx.description)
         label = escape(existing["category"])
         return HTMLResponse(
@@ -249,7 +237,7 @@ def _capture_created_response(
     store: Store, tx: TxIn, tx_id: int | None, category: dict, request: Request
 ) -> HTMLResponse | dict:
     """Успешный ответ create (htmx-фрагмент или JSON) — один рендер для нового id."""
-    if request.headers.get("hx-request", "").lower() == "true":
+    if _is_hx(request):
         desc = escape(tx.description)  # аудит 24.09: описание — пользовательский ввод, экранируем
         if tx_id is None:
             # HELP1 #2 (wave13): дедуп-коллизия отпечатка — честный отказ (паритет с CLI `dup`),
@@ -331,11 +319,7 @@ async def create(request: Request, store: Annotated[Store, Depends(get_store)]):
     taxonomy = load_taxonomy()
     ct = request.headers.get("content-type", "application/json")
     if "application/json" in ct:
-        try:
-            clen = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            clen = 0
-        if clen > MAX_JSON_BYTES:  # Dash 4.8: лимит до парсинга (413 вместо чтения в память)
+        if _content_length(request) > MAX_JSON_BYTES:  # Dash 4.8: лимит до парсинга (413 вместо чтения в память)
             raise HTTPException(413, detail=f"тело превышает {MAX_JSON_BYTES // 1024} КБ")
         tx = await _json_payload(request, TxIn)
     else:
@@ -427,6 +411,11 @@ def _oob_approve_all(request: Request, store: Store) -> str:
     ).body.decode()
 
 
+def _queue_oob(request: Request, store: Store) -> str:
+    """OOB-хвост решения по одной записи: пустое состояние + «Одобрить все» + бейдж очереди."""
+    return _oob_empty_state(request, store) + _oob_approve_all(request, store) + _oob_badge(store)
+
+
 def _oob_empty_state(request: Request, store: Store) -> str:
     """OOB: плейсхолдер «Все подтверждены» появляется/убирается без перерисовки таблицы.
 
@@ -452,9 +441,7 @@ async def approve_review(request: Request, tx_id: int, store: Annotated[Store, D
     if not store.approve_review(tx_id, str(chosen)):
         raise HTTPException(409, "запись не в очереди")
     desc = str(proposal.get("description") or "")[:24]
-    return HTMLResponse(
-        _oob_empty_state(request, store) + _oob_approve_all(request, store) + _oob_badge(store)
-        + oob_toast(f"Одобрено: {chosen} — {desc}"))
+    return HTMLResponse(_queue_oob(request, store) + oob_toast(f"Одобрено: {chosen} — {desc}"))
 
 
 @router.post("/reviews/{tx_id}/skip", response_class=HTMLResponse)
@@ -465,9 +452,7 @@ async def skip_review(request: Request, tx_id: int, store: Annotated[Store, Depe
     if not store.skip_review(tx_id):
         raise HTTPException(409, "запись не в очереди")
     desc = str(tx.get("description") or "")[:24]
-    return HTMLResponse(
-        _oob_empty_state(request, store) + _oob_approve_all(request, store) + _oob_badge(store)
-        + oob_toast(f"Пропущено: {desc}"))
+    return HTMLResponse(_queue_oob(request, store) + oob_toast(f"Пропущено: {desc}"))
 
 
 @router.post("/reviews/approve-all", response_class=HTMLResponse)
@@ -565,18 +550,14 @@ def _import_limit_error(msg: str, is_hx: bool) -> HTMLResponse:
 
 
 @router.post("/import")
-async def do_import(request: Request, store: Annotated[Store, Depends(get_store)]):  # noqa: C901 — 11 (было 12); ветки формата/лимитов/HX осознанны
+async def do_import(request: Request, store: Annotated[Store, Depends(get_store)]):
     """JSON | form-urlencoded | multipart — единый результат ImportOut/htmx."""
     taxonomy = load_taxonomy()
     ct = request.headers.get("content-type", "application/json")
-    is_hx = request.headers.get("hx-request", "").lower() == "true"
+    is_hx = _is_hx(request)
     try:
         if "application/json" in ct:
-            try:
-                clen = int(request.headers.get("content-length") or 0)
-            except ValueError:
-                clen = 0
-            if clen > 2 * MAX_CSV_BYTES:  # аудит 24.09: JSON читался целиком без лимита
+            if _content_length(request) > 2 * MAX_CSV_BYTES:  # аудит 24.09: JSON читался целиком без лимита
                 msg = f"тело превышает {2 * MAX_CSV_BYTES // (1024 * 1024)} МБ"
                 return _import_limit_error(msg, is_hx)
             body = await _json_payload(request, ImportIn)
@@ -586,9 +567,7 @@ async def do_import(request: Request, store: Annotated[Store, Depends(get_store)
             bank, raw, filename = await _read_form_payload(request)
         result = import_csv(raw, store, bank=bank, taxonomy=taxonomy, filename=filename)
     except ImportLimitError as e:  # лимиты импорта — понятный 413; прочие ValueError остаются багами (500)
-        if is_hx:
-            return HTMLResponse(f'<p class="text-danger">Ошибка импорта: {escape(str(e))}</p>')
-        raise HTTPException(413, detail=str(e)) from None
+        return _import_limit_error(str(e), is_hx)
     except StarletteHTTPException:
         raise  # валидационные 400/413 тела (JSON/form) — не «сбой импорта», без лога
     except Exception as e:
@@ -612,13 +591,11 @@ async def do_import(request: Request, store: Annotated[Store, Depends(get_store)
 def _goals_payload(request: Request, store: Store, *, error: str = "", toast: str = "") -> str:
     """Ответ мутаций целей: список + OOB-контейнер портфеля (S9) + OOB-ошибка + тост."""
     snap = goals_snapshot(store)
-    parts = [templates.TemplateResponse(request, "partials/goals_list.html", snap).body.decode()]
-    parts.append(templates.TemplateResponse(
-        request, "partials/goals_portfolio.html", {**snap, "oob": True}).body.decode())
-    parts += [_goals_error(error)]
-    if toast:
-        parts.append(oob_toast(toast))
-    return "".join(parts)
+    render = templates.TemplateResponse
+    return (render(request, "partials/goals_list.html", snap).body.decode()
+            + render(request, "partials/goals_portfolio.html", {**snap, "oob": True}).body.decode()
+            + _goals_error(error)
+            + (oob_toast(toast) if toast else ""))
 
 
 def _goals_error(message: str) -> str:
