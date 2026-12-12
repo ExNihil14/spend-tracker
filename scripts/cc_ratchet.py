@@ -90,8 +90,9 @@ def compare(current: dict[str, int], baseline: dict[str, int]) -> tuple[list[str
             fails.append(f"сложность выросла: {key}: {base} → {value}")
         elif value < base:
             notes.append(f"сложность снизилась: {key}: {base} → {value} — запусти `update`")
-    for key in sorted(set(baseline) - set(current)):
-        notes.append(f"запись неактуальна (функция исправлена/переименована): {key} — запусти `update`")
+    notes.extend(
+        f"запись неактуальна (функция исправлена/переименована): {key} — запусти `update`"
+        for key in sorted(set(baseline) - set(current)))
     return fails, notes
 
 

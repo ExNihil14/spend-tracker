@@ -52,8 +52,8 @@ def test_sniff_real_headers():
     """
     from synth_bank import SBER_EMAIL_HEADER, TINKOFF_REAL_HEADER
 
-    sber_email = {key: "" for key in SBER_EMAIL_HEADER.split(";")}
-    tbank = {key: "" for key in TINKOFF_REAL_HEADER.split(";")}
+    sber_email = dict.fromkeys(SBER_EMAIL_HEADER.split(";"), "")
+    tbank = dict.fromkeys(TINKOFF_REAL_HEADER.split(";"), "")
     assert sniff_bank([sber_email]) == "sber"
     assert sniff_bank([tbank]) == "tinkoff"
 
@@ -90,7 +90,7 @@ def test_sniff_priorbank_not_sber():
     обязан выигрывать у sber-эвристики (урок «Т-Банк раньше Сбера»)."""
     from synth_bank import PRIORBANK_HEADER
 
-    header = {key: "" for key in PRIORBANK_HEADER.split(";")}
+    header = dict.fromkeys(PRIORBANK_HEADER.split(";"), "")
     assert sniff_bank([header]) == "priorbank"
 
 
@@ -99,7 +99,7 @@ def test_sniff_priorbank_homoglyph_header():
     from synth_bank import PRIORBANK_HEADER
 
     hg = PRIORBANK_HEADER.replace("операции", LATIN_O + "перации")
-    header = {key: "" for key in hg.split(";")}
+    header = dict.fromkeys(hg.split(";"), "")
     assert sniff_bank([header]) == "priorbank"
     assert missing_columns("priorbank", list(header)) == []
 

@@ -97,7 +97,7 @@ def test_allocate_success_publishes_portfolio_oob(tmp_path, monkeypatch):
     """S9 (wave5): портфельное предупреждение обновляется OOB ответами мутаций (без reload)."""
     monkeypatch.setenv("SPENDTRACK_DB_PATH", str(tmp_path / "goal-port.db"))
     s = Store(db_path=tmp_path / "goal-port.db")
-    cur = date.today().strftime("%Y-%m")  # noqa: DTZ011 — локальная дата, как в рендере
+    cur = date.today().strftime("%Y-%m")
     for k in range(1, 7):  # 6 полных месяцев: поток +60 000 копеек
         m = shift_month(cur, -k)
         y, mm = int(m[:4]), int(m[5:7])
@@ -183,7 +183,7 @@ def test_advice_renders_on_page_and_fragment(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("SPENDTRACK_DB_PATH", str(tmp_path / "adv.db"))
     s = Store(db_path=tmp_path / "adv.db")
-    cur = date.today().strftime("%Y-%m")  # noqa: DTZ011 — локальная дата, как в рендере
+    cur = date.today().strftime("%Y-%m")
     # доход 1 000 000: поток положительный — сценарий про рендеринг НЕПУСТЫХ советов; при
     # отрицательном потоке дефицит растёт (советы могут не найтись) — это отдельный кейс S6
     # (см. test_what_if_uses_flow_capacity: совет возможен и при отрицательной capacity)
@@ -205,7 +205,7 @@ def test_advice_renders_on_page_and_fragment(tmp_path, monkeypatch):
     assert page.status_code == 200
     assert "Варианты ускорить" in page.text and "сократить" in page.text
 
-    frag = client.post("/api/goals/1/allocate", data={"amount": "10", "date": date.today().isoformat()},  # noqa: DTZ011
+    frag = client.post("/api/goals/1/allocate", data={"amount": "10", "date": date.today().isoformat()},
                        headers={"hx-request": "true"})
     assert frag.status_code == 200
     assert "сократить" in frag.text

@@ -62,7 +62,7 @@ class CaptureOnlyApp:
             # This app has no websocket surface; fail closed instead of forwarding.
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
-            return
+            return None
 
         method = scope.get("method", "GET")
         path = scope.get("path", "")

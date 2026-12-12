@@ -152,7 +152,7 @@ def test_capture_client_id_concurrent_race_creates_one_row(tmp_path, monkeypatch
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(
             lambda pair: pair[0].post("/api/transactions", json=pair[1]),
-            zip(clients, payloads),
+            zip(clients, payloads, strict=True),
         ))
     statuses = [r.status_code for r in results]
     for index, status in enumerate(statuses):
