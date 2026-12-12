@@ -97,7 +97,7 @@ def test_day_total_survives_non_mapping_fx(bad):
     """
     try:
         html = _render(day_fx=bad)
-    except Exception as exc:  # noqa: BLE001 — контракт именно «не падать», тип исключения не важен
+    except Exception as exc:
         pytest.fail(f"day_fx={bad!r} уронил рендер: {type(exc).__name__}: {exc}")
 
     assert "2026-10-01" in html, "день не отрендерился"

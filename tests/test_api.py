@@ -73,10 +73,10 @@ def test_api_budgets(client):
 
 def test_logging_idempotent():
     """Повторный вызов _setup_logging() не плодит handler'ы (дублирование строк в файле)."""
-    before = [h for h in logging.getLogger("spendtrack").handlers]
+    before = list(logging.getLogger("spendtrack").handlers)
     _setup_logging()
     _setup_logging()
-    after = [h for h in logging.getLogger("spendtrack").handlers]
+    after = list(logging.getLogger("spendtrack").handlers)
     assert len(after) == max(len(before), 1)  # 1 настроенный handler, не 2
 
 

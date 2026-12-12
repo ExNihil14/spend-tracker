@@ -51,7 +51,7 @@ def live_server(tmp_path_factory):
         try:
             urllib.request.urlopen(f"{base}/health", timeout=0.5)
             break
-        except Exception:  # noqa: BLE001 — сервер ещё поднимается
+        except Exception:
             time.sleep(0.2)
     else:
         proc.terminate()

@@ -233,7 +233,7 @@ def test_parallel_write_during_import(tmp_path):
                                       category_source="manual")
             finally:
                 other.close()
-        except BaseException as e:  # noqa: BLE001 — тест должен увидеть любую ошибку потока
+        except BaseException as e:
             writer_err.append(e)
 
     thread = threading.Thread(target=writer)
