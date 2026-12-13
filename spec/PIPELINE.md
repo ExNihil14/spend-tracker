@@ -712,6 +712,10 @@ Backup-скрипты bootstrap (`backup-knowledge.py`, `backup-opencode-db.py`)
 - **Supply chain (A03:2025)**: `uv lock --check` + `pip-audit --skip-editable` (dev-зависимость) в CI-lint;
   `.github/dependabot.yml` (pip + github-actions, weekly); все actions пиннуты по commit SHA с комментарием
   версии; `permissions: contents: read`.
+  **Урок PR #14 (09.12):** `pip-audit` может падать на CVE транзитивных пакетов (`filelock 4.2.4`);
+  лечение — `uv lock --upgrade-package filelock`, `uv sync --locked --dev`, затем `pip-audit`.
+  На Windows отдельно чинить битый `METADATA` (`markdown-it-py 4.2.0` → 4.3.0), иначе pip-audit
+  падает UnicodeDecodeError до списка CVE.
 - **Диск**: BitLocker + NTFS-ACL на `data/` — пункт чек-листа юзера (на текущей машине BitLocker выключен);
   offsite-копия — plaintext, при выносе шифровать архив. SQLCipher — осознанно нет.
 

@@ -25,6 +25,13 @@ from spendtrack.security import (
 
 _DEFAULT_CAPTURE_PORT = 8767
 _CAPTURE_POST_PATH = "/api/transactions"
+_CAPTURE_STATIC = frozenset({
+    "/static/favicon.svg",
+    "/static/theme.js",
+    "/static/app.css",
+    "/static/htmx.min.js",
+    "/static/capture.js",
+})
 
 
 def _json_error(status_code: int, detail: str) -> JSONResponse:
@@ -38,7 +45,7 @@ def _read_path_allowed(path: str) -> bool:
     """Remote GET/HEAD: capture page and the static assets it needs."""
     if path == "/capture":
         return True
-    if not path.startswith("/static/"):
+    if path not in _CAPTURE_STATIC:
         return False
     # Do not let a static prefix smuggle dot segments or Windows separators past
     # the edge. Uvicorn usually decodes these already; decode defensively and

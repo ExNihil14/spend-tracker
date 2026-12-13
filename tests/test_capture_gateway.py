@@ -88,8 +88,11 @@ def test_read_path_allowed_rejects_static_traversal(path: str) -> None:
 
 
 def test_read_path_allowed_keeps_real_static_assets() -> None:
-    assert _read_path_allowed("/static/capture.js") is True
+    for path in ("/static/favicon.svg", "/static/theme.js", "/static/app.css",
+                 "/static/htmx.min.js", "/static/capture.js"):
+        assert _read_path_allowed(path) is True
     assert _read_path_allowed("/capture") is True
+    assert _read_path_allowed("/static/app.js") is False
 
 
 def test_capture_edge_only_accepts_token_header() -> None:

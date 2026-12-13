@@ -57,6 +57,33 @@ def test_import_json_over_limit_hx_fragment(client, monkeypatch):
     assert r.status_code == 200 and "Ошибка импорта" in r.text
 
 
+def test_chunked_json_without_content_length_limit(client, monkeypatch):
+    """Chunked stream without Content-Length must be bounded before model validation."""
+    monkeypatch.setattr("spendtrack.routers.api.MAX_JSON_BYTES", 100)
+    body = (
+        b'{"date":"2026-09-12","description":"' + b"x" * 140
+        + b'","amount":"-1"}'
+    )
+    r = client.post(
+        "/api/transactions",
+        content=iter([body[:100], body[100:]]),
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 413
+
+
+def test_import_chunked_json_without_content_length_413(client, monkeypatch):
+    """Import JSON is also stream-bounded when the client omits Content-Length."""
+    monkeypatch.setattr("spendtrack.routers.api.MAX_CSV_BYTES", 10)
+    body = b'{"bank":"auto","csv":"' + b"x" * 100 + b'"}'
+    r = client.post(
+        "/api/import",
+        content=iter([body[:40], body[40:]]),
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 413
+
+
 def test_api_budgets(client):
     """Бюджеты: настройка через /settings, прогресс через GET /api/budgets (месяц последней транзакции)."""
     r = client.post("/settings/budgets", data={"category": "groceries", "amount": "2000"})

@@ -8,7 +8,12 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from spendtrack.security import _RemoteAccessGuard, _reset_capture_rate
+from spendtrack.security import (
+    _capture_rate_buckets,
+    _capture_rate_ok,
+    _RemoteAccessGuard,
+    _reset_capture_rate,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +69,19 @@ def test_remote_capture_token_rejects_missing_and_wrong() -> None:
         with TestClient(_app()) as client:
             assert client.post("/api/transactions", headers=headers).status_code == 401
     _reset_capture_rate()
+
+
+def test_capture_rate_cleanup_bounds_untrusted_clients() -> None:
+    """Old per-client buckets must not accumulate without bound (memory-safe edge)."""
+    _reset_capture_rate()
+    try:
+        for index in range(2000):
+            assert _capture_rate_ok(f"old-{index}", now=1000.0)
+        assert len(_capture_rate_buckets) >= 1024
+        assert _capture_rate_ok("fresh", now=1120.0)
+        assert len(_capture_rate_buckets) <= 1024
+    finally:
+        _reset_capture_rate()
 
 
 def test_remote_capture_rate_limit() -> None:

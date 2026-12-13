@@ -162,6 +162,17 @@ def _prev_month(month: str) -> str:
     return f"{year:04d}-{num:02d}"
 
 
+def _previous_window(start_d: date, end_d: date) -> tuple[date, date]:
+    """Representable previous window of the same length; OverflowError -> ValueError."""
+    length = (end_d - start_d).days + 1
+    try:
+        prev_end = start_d - timedelta(days=1)
+        prev_start = prev_end - timedelta(days=length - 1)
+    except OverflowError as e:
+        raise ValueError("period: предыдущее окно вне поддержки") from e
+    return prev_start, prev_end
+
+
 def _month_facts(store: Store, period: Period, taxonomy: Taxonomy,
                  today: date | None = None) -> dict:
     month = period.month or ""
@@ -229,9 +240,7 @@ def _range_daily(store: Store, start: str, end: str) -> list[dict]:
 def _range_facts(store: Store, period: Period, taxonomy: Taxonomy) -> dict:
     del taxonomy  # categories/budgets are unavailable for non-month periods
     start_d, end_d = date.fromisoformat(period.start), date.fromisoformat(period.end)
-    length = (end_d - start_d).days + 1
-    prev_end = start_d - timedelta(days=1)
-    prev_start = prev_end - timedelta(days=length - 1)
+    prev_start, prev_end = _previous_window(start_d, end_d)
     daily = _range_daily(store, period.start, period.end)
     prev_daily = _range_daily(store, prev_start.isoformat(), prev_end.isoformat())
     return {
@@ -253,10 +262,17 @@ def _range_facts(store: Store, period: Period, taxonomy: Taxonomy) -> dict:
 
 def build_facts(store: Store, period: Period, taxonomy: Taxonomy | None = None,
                 today: date | None = None) -> dict:
-    """Build and validate the aggregate-only fact-sheet for a period."""
+    """Build and validate the aggregate-only fact-sheet for a period.
+
+    Normalize builder-boundary crashes (overflow/type errors) into ValueError so the caller can
+    fall back to templates/ask-back, matching the fail-closed contract.
+    """
     tx = taxonomy or load_taxonomy()
-    facts = (_month_facts(store, period, tx, today) if period.month
-             else _range_facts(store, period, tx))
+    try:
+        facts = (_month_facts(store, period, tx, today) if period.month
+                 else _range_facts(store, period, tx))
+    except (OverflowError, TypeError, KeyError, AttributeError) as e:
+        raise ValueError("period: некорректный или неподдерживаемый период") from e
     validate_facts(facts, taxonomy=tx)
     return facts
 
@@ -294,6 +310,7 @@ def _validate_period(facts: dict) -> tuple[date, date]:
     if p["month"] is not None:
         _expect(p["month"] == p["start"][:7] == p["end"][:7],
                 "period.month: не совпадает с датами")
+        _expect(p["label"] == p["month"], "period.label: ожидается YYYY-MM")
         try:
             m_start, m_end_excl = month_bounds(p["month"])
             m_end = (date.fromisoformat(m_end_excl) - timedelta(days=1)).isoformat()
@@ -301,6 +318,13 @@ def _validate_period(facts: dict) -> tuple[date, date]:
             raise ValueError("period.month: вне поддержки") from e
         _expect(p["start"] == m_start and p["end"] == m_end,
                 "period: месяц должен быть полным календарным месяцем")
+    else:
+        _previous_window(start, end)  # §2.1: unrepresentable previous window -> ValueError
+        n = (end - start).days + 1
+        _expect(re.fullmatch(r"последние [0-9]+ дней", p["label"]) is not None,
+                "period.label: ожидается 'последние N дней'")
+        _expect(p["label"] == f"последние {n} дней",
+                "period.label: не соответствует длине периода")
     return start, end
 
 
@@ -328,6 +352,7 @@ def _validate_scope(facts: dict) -> None:
         _expect(isinstance(cats, list) and isinstance(budgets, list),
                 "month: categories/budgets должны быть списками")
         _expect(unavailable == [], "month: unavailable должен быть пустым")
+    _expect(len(unavailable) == len(set(unavailable)), "unavailable: дубли")
 
 
 def _validate_categories_budgets(facts: dict) -> None:
@@ -351,7 +376,7 @@ def _validate_foreign(facts: dict) -> None:
     count = _int(ex["count"], "excluded_foreign.count", 0)
     codes = ex["currencies"]
     _expect(isinstance(codes, list)
-            and all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in codes),
+            and all(type(c) is str and re.fullmatch(r"[A-Z]{3}", c) for c in codes),
             "excluded_foreign.currencies: ISO 4217 (AAA)")
     _expect(len(set(codes)) == len(codes), "excluded_foreign.currencies: дубли")
     _expect(base_currency() not in codes, "excluded_foreign: base_currency в списке")
@@ -364,7 +389,26 @@ def _validate_compare(facts: dict) -> None:
     if cmp_ is None:
         return
     _int(cmp_["total"], "compare.total")
-    _expect(isinstance(cmp_["label"], str) and cmp_["label"], "compare.label: пусто")
+    label = cmp_["label"]
+    _expect(type(label) is str and label, "compare.label: пусто")
+    month = facts["period"]["month"]
+    if month is not None:
+        prev = _prev_month(month)
+        if label != prev:
+            m = re.fullmatch(re.escape(prev) + r" по ([0-9]{2})", label)
+            _expect(m is not None, "compare.label: ожидается предыдущий месяц")
+            try:
+                last_day = date.fromisoformat(_month_period(prev).end).day
+            except (ValueError, OverflowError) as e:
+                raise ValueError("compare.label: предыдущий месяц вне поддержки") from e
+            _expect(1 <= int(m.group(1)) <= last_day,
+                    "compare.label: день вне предыдущего месяца")
+    else:
+        p = facts["period"]
+        prev_start, prev_end = _previous_window(date.fromisoformat(p["start"]),
+                                                date.fromisoformat(p["end"]))
+        _expect(label == f"{prev_start.isoformat()}..{prev_end.isoformat()}",
+                "compare.label: ожидается предыдущее окно")
     prev: date | None = None
     for d in cmp_["daily"]:
         _expect(isinstance(d, dict) and set(d) == {"date", "sum"},
@@ -452,6 +496,7 @@ def validate_facts(facts: dict, taxonomy: Taxonomy | None = None) -> None:
                 "compare: неверные типы")
         _expect(isinstance(cmp_["daily"], list), "compare.daily: список")
     _expect(isinstance(facts["unavailable"], list)
+            and all(type(x) is str for x in facts["unavailable"])
             and set(facts["unavailable"]) <= {"categories", "budgets"},
             "unavailable: список из categories/budgets")
     _validate_strict(facts)

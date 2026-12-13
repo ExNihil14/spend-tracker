@@ -9,8 +9,9 @@ import copy
 
 import pytest
 
-from spendtrack.advisor.facts import validate_facts
+from spendtrack.advisor.facts import Period, build_facts, validate_facts
 from spendtrack.config import base_currency
+from spendtrack.store import Store
 from spendtrack.taxonomy import load_taxonomy
 
 
@@ -68,8 +69,6 @@ def test_compare_daily_schema_is_checked() -> None:
 def test_period_and_availability_are_cross_validated() -> None:
     facts = range_facts()
     facts["categories"] = []
-    facts["budgets"] = []
-    facts["unavailable"] = []
     rejects(facts)
 
     facts = range_facts()
@@ -110,6 +109,7 @@ def test_period_order_and_daily_containment() -> None:
 def test_month_period_must_be_a_full_calendar_month() -> None:
     facts = month_facts()
     facts["period"]["start"] = "2024-03-02"
+    facts["daily"][0]["date"] = "2024-03-02"  # isolate the full-month check from containment
     rejects(facts)
 
 
@@ -120,6 +120,7 @@ def test_foreign_codes_and_count_are_validated() -> None:
         {"count": 1, "currencies": []},
         {"count": 1, "currencies": ["RUB"]},
         {"count": 1, "currencies": ["usd"]},
+        {"count": 1, "currencies": ["USD", "EUR"]},
     ):
         facts = range_facts()
         facts["excluded_foreign"] = bad
@@ -168,6 +169,108 @@ def test_bool_is_not_an_int() -> None:
     facts = month_facts()
     facts["excluded_foreign"]["count"] = True
     rejects(facts)
+
+
+def test_period_label_must_be_generated() -> None:
+    facts = month_facts()
+    facts["period"]["label"] = "synthetic private memo"
+    rejects(facts)
+
+    facts = month_facts()
+    facts["period"]["label"] = "2024-02"
+    rejects(facts)
+
+    facts = range_facts()
+    facts["period"]["label"] = "synthetic private memo"
+    rejects(facts)
+
+
+def test_range_label_must_match_period_length() -> None:
+    facts = range_facts()
+    facts["period"]["label"] = "последние 3 дней"
+    rejects(facts)
+
+
+def test_unavailable_malformed_is_value_error() -> None:
+    facts = range_facts()
+    facts["unavailable"] = [[]]
+    rejects(facts)
+
+    facts = range_facts()
+    facts["unavailable"] = ("categories", "budgets")
+    rejects(facts)
+
+    facts = range_facts()
+    facts["unavailable"] = ["categories", "budgets", "categories"]
+    rejects(facts)
+
+
+def test_str_subclass_is_not_accepted() -> None:
+    class S(str):
+        __hash__ = None  # type: ignore[assignment]
+
+    facts = range_facts()
+    facts["unavailable"] = [S("categories"), "budgets"]
+    rejects(facts)
+
+    facts = range_facts()
+    facts["excluded_foreign"] = {"count": 1, "currencies": [S("USD")]}
+    rejects(facts)
+
+
+def test_compare_label_must_be_derived() -> None:
+    facts = month_facts()
+    facts["compare"]["label"] = "synthetic private memo"
+    rejects(facts)
+
+    facts = range_facts()
+    facts["compare"]["label"] = "synthetic private memo"
+    rejects(facts)
+
+
+def test_direct_range_validation_rejects_unrepresentable_previous_window() -> None:
+    facts = range_facts()
+    facts["period"]["start"] = "0001-01-02"
+    facts["period"]["end"] = "0001-01-03"
+    facts["period"]["label"] = "последние 2 дней"
+    facts["compare"] = None
+    rejects(facts)
+
+
+def test_builder_crash_is_mapped_to_value_error(tmp_path) -> None:
+    store = Store(db_path=tmp_path / "facts.db")
+    try:
+        with pytest.raises(ValueError):
+            build_facts(
+                store,
+                Period("0001-01-02", "9999-12-31", "последние 2 дней", None),
+                taxonomy=load_taxonomy(),
+            )
+        with pytest.raises(ValueError):
+            build_facts(
+                store,
+                Period(123, "2024-03-02", "последние 2 дней", None),
+                taxonomy=load_taxonomy(),
+            )
+    finally:
+        store.close()
+
+
+def test_range_builder_rejects_unrepresentable_previous_window(tmp_path) -> None:
+    store = Store(db_path=tmp_path / "facts.db")
+    try:
+        for start, end, label in (
+            ("0001-01-02", "0001-01-03", "последние 2 дней"),
+            ("0001-01-01", "0001-01-01", "последние 1 дней"),
+        ):
+            with pytest.raises(ValueError):
+                build_facts(
+                    store,
+                    Period(start, end, label, None),
+                    taxonomy=load_taxonomy(),
+                )
+    finally:
+        store.close()
 
 
 def test_valid_sheets_still_pass() -> None:

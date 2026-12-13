@@ -35,6 +35,19 @@ def _stub_classify():
     return classify
 
 
+def test_reimport_identical_rows_is_noop(store):
+    """Two legitimate identical rows must both persist; re-import adds none."""
+    header = SBER_CSV.splitlines()[0]
+    row = "1;01.09.2026 10:00;01.09.2026;1234;Выполнено;-1234,50;RUB;-1234,50;RUB;Продукты;ЛЕНТА"
+    raw = "\n".join([header, row, row.replace("1;", "2;", 1)]) + "\n"
+    first = import_csv(raw, store, classify=_stub_classify())
+    assert first["added"] == 2, first
+    second = import_csv(raw, store, classify=_stub_classify())
+    assert second["added"] == 0, second
+    assert second["dupes"] == 2
+    assert len(store.list_transactions(limit=100)) == 2
+
+
 def test_sniff_sber():
     rows = [{"Дата операции": "1", "Описание": "x"}]
     assert sniff_bank(rows) == "sber"

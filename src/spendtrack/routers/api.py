@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from datetime import date
@@ -149,11 +150,20 @@ def _validation_422(exc: ValidationError) -> HTTPException:
 MAX_JSON_BYTES = 64 * 1024
 
 
-async def _json_payload[T: BaseModel](request: Request, model: type[T]) -> T:
-    """Разбор JSON-тела: битая кодировка/не-объект → 400, неверные поля → 422 (а не 500)."""
+async def _json_payload[T: BaseModel](
+    request: Request, model: type[T], limit: int = MAX_JSON_BYTES
+) -> T:
+    """Stream JSON with an absolute byte cap (also when Content-Length is absent/chunked)."""
+    total = 0
+    parts: list[bytes] = []
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, detail=f"тело превышает {limit // 1024} КБ")
+        parts.append(chunk)
     try:
-        data = await request.json()
-    except ValueError as e:  # JSONDecodeError/UnicodeDecodeError — тело не UTF-8/не JSON
+        data = json.loads(b"".join(parts) or b"null")
+    except (ValueError, UnicodeDecodeError) as e:  # JSONDecodeError/UnicodeDecodeError
         raise HTTPException(400, detail="Тело запроса — некорректный JSON (ожидается UTF-8)") from e
     if not isinstance(data, dict):  # F2: `"x"`/`[]`/`null`/`5` → TypeError у model(**data) — 500 без гейта
         raise HTTPException(400, detail="Тело запроса — JSON-объект {…}")
@@ -321,7 +331,7 @@ async def create(request: Request, store: Annotated[Store, Depends(get_store)]):
     if "application/json" in ct:
         if _content_length(request) > MAX_JSON_BYTES:  # Dash 4.8: лимит до парсинга (413 вместо чтения в память)
             raise HTTPException(413, detail=f"тело превышает {MAX_JSON_BYTES // 1024} КБ")
-        tx = await _json_payload(request, TxIn)
+        tx = await _json_payload(request, TxIn, MAX_JSON_BYTES)
     else:
         form = await request.form()
         payload = {k: str(v) for k, v in
@@ -549,6 +559,13 @@ def _import_limit_error(msg: str, is_hx: bool) -> HTMLResponse:
     raise HTTPException(413, detail=msg)
 
 
+def _import_http_error(exc: StarletteHTTPException, is_hx: bool) -> HTMLResponse:
+    """A body-limit HTTP error gets the import UI; validation errors pass through."""
+    if exc.status_code == 413:
+        return _import_limit_error(str(exc.detail), is_hx)
+    raise exc
+
+
 @router.post("/import")
 async def do_import(request: Request, store: Annotated[Store, Depends(get_store)]):
     """JSON | form-urlencoded | multipart — единый результат ImportOut/htmx."""
@@ -560,7 +577,7 @@ async def do_import(request: Request, store: Annotated[Store, Depends(get_store)
             if _content_length(request) > 2 * MAX_CSV_BYTES:  # аудит 24.09: JSON читался целиком без лимита
                 msg = f"тело превышает {2 * MAX_CSV_BYTES // (1024 * 1024)} МБ"
                 return _import_limit_error(msg, is_hx)
-            body = await _json_payload(request, ImportIn)
+            body = await _json_payload(request, ImportIn, 2 * MAX_CSV_BYTES)
             raw: str | bytes = body.csv
             bank, filename = body.bank, "api.json"
         else:
@@ -568,8 +585,8 @@ async def do_import(request: Request, store: Annotated[Store, Depends(get_store)
         result = import_csv(raw, store, bank=bank, taxonomy=taxonomy, filename=filename)
     except ImportLimitError as e:  # лимиты импорта — понятный 413; прочие ValueError остаются багами (500)
         return _import_limit_error(str(e), is_hx)
-    except StarletteHTTPException:
-        raise  # валидационные 400/413 тела (JSON/form) — не «сбой импорта», без лога
+    except StarletteHTTPException as e:
+        return _import_http_error(e, is_hx)  # 413 — дружелюбно, прочее — наружу
     except Exception as e:
         # F5: без лога это глушитель — сбой превращается в зелёный 200 без следа
         logging.getLogger("spendtrack").exception("import failed")

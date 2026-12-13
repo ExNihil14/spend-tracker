@@ -36,16 +36,19 @@ unavailable: [str]    # e.g. ["categories","budgets"] for non-month periods
 
 No other keys at any level. `share_bp` is an integer in basis points (10000 = 100%).
 `validate_facts(facts)` enforces: exact key set, `int` amounts, ISO dates, `name`/`category` in
-`taxonomy_names ∪ {UNCATEGORIZED}`, `period.label` from the generated set. It runs in `build_facts`
+`taxonomy_names` (the uncategorized bucket is `other`), `period.label` from the generated set. It runs in `build_facts`
 and immediately before every LLM call; a violation raises and the caller falls back to templates.
 
 **Hardening 02.12.2026 (D-25..D-30, D-33–D-34):** `compare.daily` is validated like `daily`;
 `period.month` must agree with the dates and be a full calendar month; ranges require
 `categories/budgets=null` and `unavailable=[categories,budgets]`; month sheets require lists and
-`unavailable=[]`; daily/compare dates must be real, ascending, unique, with current daily contained in
-the period; `share_bp` is `0..10000`; foreign codes are ISO 4217 uppercase, unique, not base, with a
-consistent count; `9999-12-31` is rejected (downstream `+1 day` overflow); `bool` is not accepted as
-`int`. Tests: `tests/test_advisor_facts_allowlist.py`.
+`unavailable=[]`; `unavailable` elements must be strings, without duplicates; `period.label` must be
+`YYYY-MM` for months and `последние N дней` for ranges; daily/compare dates must be real, ascending,
+unique, with current daily contained in the period; `share_bp` is `0..10000`; foreign codes are
+3-letter uppercase codes (ISO 4217 format; membership is not validated), unique, not base, with a
+consistent count; `9999-12-31` is rejected (downstream `+1 day` overflow); an unrepresentable
+previous range window raises `ValueError`; `bool` is not accepted as `int`. Tests:
+`tests/test_advisor_facts_allowlist.py`.
 
 ### 2.2 Sentinel test
 

@@ -113,8 +113,13 @@ def _capture_token_ok(headers: Headers) -> bool:
 def _capture_rate_ok(client: str, now: float | None = None) -> bool:
     """Простой in-memory лимит 10 POST/мин на клиента (только remote capture)."""
     current = time.monotonic() if now is None else now
-    bucket = _capture_rate_buckets.setdefault(client or "unknown", [])
     cutoff = current - _CAPTURE_RATE_WINDOW_SECONDS
+    if len(_capture_rate_buckets) >= 1024:
+        # Bound untrusted client cardinality: expired buckets never outlive their identity.
+        for key, times in tuple(_capture_rate_buckets.items()):
+            if times and times[0] < cutoff:
+                del _capture_rate_buckets[key]
+    bucket = _capture_rate_buckets.setdefault(client or "unknown", [])
     while bucket and bucket[0] < cutoff:
         bucket.pop(0)
     if len(bucket) >= _CAPTURE_RATE_LIMIT:
