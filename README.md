@@ -5,13 +5,20 @@
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ExNihil14/spend-tracker)
 
 **Трекер личных расходов, который живёт на вашем компьютере.** Закиньте выписку из банка — получите
-категории, бюджеты, список подписок и короткий отчёт о необычных тратах. Без облака, без подписки,
-без передачи данных третьим лицам.
+категории, бюджеты, список подписок и короткий отчёт о необычных тратах. Без облака, без подписки
+и без передачи данных третьим лицам — пока вы сами не подключите ИИ.
 
 ![Демо за 15 секунд: импорт выписки → подтверждение очереди → дайджест недели](landing/assets/demo.gif)
 
 Сайт: **<https://exnihil14.github.io/spend-tracker/>** · Статус: **бета** — проект активно развивается;
 перед обновлениями делайте `spendtrack backup` (данные не покидают ваш компьютер).
+
+**Содержание:** [Что умеет](#что-умеет) · [Кому подойдёт](#кому-подойдёт) · [Установка](#установка) ·
+[Первые шаги](#первые-шаги) · [Частые вопросы](#частые-вопросы) · [Демо](#демо-без-своих-данных) ·
+[Настройка](#настройка) · [С телефона](#быстрый-ввод-с-телефона-опционально) ·
+[Автозапуск](#работа-в-фоне-автозапуск) · [Обновление](#обновление-и-удаление) · [Команды](#команды) ·
+[Браузеры](#поддерживаемые-браузеры) · [Разработка](#разработка) · [English](#english) ·
+[Лицензия](#лицензия-и-поддержка).
 
 ## Что умеет
 
@@ -20,6 +27,8 @@
   (выписка — PDF; локальный конвертер `scripts/priorbank_pdf_to_csv.py` → CSV): файл можно перетащить,
   выбрать или вставить как текст; формат определяется автоматически, повторный импорт того же файла
   не создаёт дубликатов.
+- **Ручное добавление и поиск** — форма «Добавить» на главной, фильтры по месяцу, категории и описанию,
+  сортировка по дате или сумме; состояние фильтров сохраняется в URL.
 - **Категории почти без ручной работы:** сначала срабатывают ваши правила и «память» о магазинах, затем — ИИ
   (если подключите), а спорные операции попадают в очередь «Подтвердить». Одобренная правка запоминается;
   очередь разбирается и с клавиатуры (`j`/`k`, `Enter`, `s`, `1–9`).
@@ -30,12 +39,16 @@
 - **Бюджеты по категориям** — месячные лимиты и прогресс: видно, где ещё есть запас, а где перерасход.
 - **Копилки и цели** — «виртуальный конверт»: отметьте, сколько отложено на цель (отпуск, подушка…), следите
   за прогрессом, ведите журнал взносов, изымайте в один клик, убирайте в архив. Деньги на счёте не блокируются.
+  Есть страница «Цели» и CLI `spendtrack goal` (создать, внести или изъять, отправить в архив).
 - **Подписки** — приложение само находит регулярные списания и предупреждает, если цена выросла.
 - **Дайджест недели** — расходы и доходы, топ-категории, самые дорогие дни и аномалии (крупные суммы,
   возможные дубликаты, скачки цен).
+- **Ответы по цифрам без ИИ** — `spendtrack ask "топ-5 категорий за этот месяц"` отвечает
+  детерминированными шаблонами по вашей базе: итог, категория, бюджеты, тренд, топ. Без сети и ключей.
 - **Экспорт без потерь** — CSV одной кнопкой на главной, Excel — командой `spendtrack export --format xlsx`;
   данные всегда можно забрать с собой.
-- **Валюты не смешиваются** — операции в валюте показываются с кодом (USD, EUR…), но бюджеты и итоги считаются только в базовой валюте (по умолчанию рубль; настраивается).
+- **Валюты не смешиваются** — операции в валюте показываются с кодом (USD, EUR…), но бюджеты и итоги
+  считаются только в базовой валюте (по умолчанию рубль; настраивается).
 - **Светлая и тёмная тема** — переключатель в шапке, выбор запоминается браузером.
 - **Проверка данных** — встроенный `doctor` проверяет целостность базы и состояние бэкапов.
 
@@ -66,8 +79,10 @@ macOS / Linux / WSL:
 curl -LsSf https://raw.githubusercontent.com/ExNihil14/spend-tracker/main/install.sh | sh
 ```
 
-Скрипт сам поставит всё необходимое (менеджер `uv` и Python) и запустит интерфейс. Дальше приложение
-открывается командой `spendtrack serve --open`, а `spendtrack paths` покажет, где лежат база и настройки.
+Скрипт поставит `uv` и Python и запустит интерфейс. Для установки из git-источника (по умолчанию)
+нужен Git в `PATH`; альтернатива — wheel-файл (`install.ps1 -Source <wheel>` или `install.sh <wheel>`).
+Дальше приложение открывается командой `spendtrack serve --open`, а `spendtrack paths` покажет,
+где лежат база и настройки.
 
 ### Docker (если так удобнее)
 
@@ -90,6 +105,8 @@ docker run --rm -v spendtrack-data:/data spendtrack /app/.venv/bin/spendtrack do
 
 ### Из исходников (для разработки)
 
+Нужны Python 3.13+ и [uv](https://docs.astral.sh/uv/).
+
 ```bash
 git clone https://github.com/ExNihil14/spend-tracker.git
 cd spend-tracker
@@ -102,10 +119,13 @@ uv run spendtrack serve      # или .\run.ps1 на Windows
 ## Первые шаги
 
 1. **Импортируйте выписку** — кнопка «Импорт CSV» на главной: перетащите файл, выберите его или вставьте текст.
-2. **Пройдите «Подтвердить»** — подтвердите или исправьте категории, в которых ИИ не был уверен
-   (клавиши: `j`/`k` — строки, `Enter` — одобрить, `s` — пропустить, `1–9` — категория).
+2. **Пройдите «Подтвердить»** — подтвердите или исправьте категории, которые не удалось определить
+   автоматически (ИИ выключен или не был уверен). Клавиши: `j`/`k` — строки, `Enter` — одобрить,
+   `s` — пропустить, `1–9` — категория.
 3. **Задайте бюджеты** — «Настройки» → «Бюджеты», по категориям.
-4. **Смотрите «Дашборд»** — бюджеты, подписки, дайджест недели и графики.
+4. **Поставьте цель** — «Цели» → «Создать»: название, сумма, необязательный срок; взносы и изъятия
+   учитываются отдельно от операций на счёте.
+5. **Смотрите «Дашборд»** — бюджеты, подписки, дайджест недели и графики.
 
 ![Очередь «Подтвердить»: предложение ИИ, уверенность и клавиши j/k/Enter/s](assets/screenshot-approve.png)
 
@@ -139,8 +159,9 @@ Legacy `.xls` сконвертируйте в `.xlsx`/CSV (Excel/LibreOffice). �
 
 <details>
 <summary><strong>Почему операции попадают в «Подтвердить»?</strong></summary>
-Это строки, в категории которых ИИ не был уверен (уверенность ниже порога). Вы подтверждаете или меняете
-категорию — приложение запоминает выбор для этого магазина.
+Это строки, которые не удалось разложить уверенно: правил и «памяти» магазинов не хватило, а ИИ
+выключен или его уверенность ниже порога (по умолчанию 0.9). Вы подтверждаете или меняете категорию —
+приложение запоминает выбор для этого магазина.
 </details>
 
 <details>
@@ -159,7 +180,8 @@ Legacy `.xls` сконвертируйте в `.xlsx`/CSV (Excel/LibreOffice). �
 
 <details>
 <summary><strong>Куда уходят мои данные?</strong></summary>
-Никуда, пока вы сами не подключите ИИ. Сервер слушает только `127.0.0.1`, телеметрии нет. Что именно уходит
+Никуда, пока вы сами не подключите ИИ. Сервер по умолчанию слушает только `127.0.0.1`,
+телеметрии нет. Что именно уходит
 при включённом ИИ — в [PRIVACY.md](PRIVACY.md); модель угроз — в [SECURITY.md](SECURITY.md).
 Поделиться анонимной статистикой (сколько операций и т.п.) можно только вручную — `spendtrack doctor --share`
 печатает сводку и ссылку на **публичный** issue; приложение само ничего не отправляет.
@@ -227,22 +249,45 @@ uv run python scripts/demo_data.py clean    # убрать демо
 - `SPENDTRACK_BASE_CURRENCY` — базовая валюта итогов и бюджетов (ISO 4217, по умолчанию `RUB`;
   для Беларуси — `BYN`). Не-базовые валюты видны в списке, но в итоги не входят.
 
-**ИИ — необязателен.** Три режима (проверить: `spendtrack llm-status`):
+**ИИ — необязателен.** Режимы (проверить: `spendtrack llm-status`):
 
 1. **Выключен (по умолчанию).** Никаких сетевых вызовов; спорные операции ждут подтверждения.
-2. **Свой сервер или локальная модель (рекомендуется).** Любой OpenAI-совместимый сервер:
-   `SPENDTRACK_LLM_BASE_URL` + `SPENDTRACK_LLM_MODEL` + `SPENDTRACK_LLM_API_KEY`; локальный Ollama —
-   `SPENDTRACK_LLM_PROVIDER=ollama`. Данные уходят только на указанный вами сервер.
-3. **Бесплатные каналы** — осознанный выбор: `SPENDTRACK_OPENROUTER_API_KEY` сам включает канал
+2. **Свой сервер (BYO, рекомендуется).** Любой OpenAI-совместимый сервер:
+   `SPENDTRACK_LLM_BASE_URL` + `SPENDTRACK_LLM_MODEL` + `SPENDTRACK_LLM_API_KEY`. Данные уходят только
+   на указанный вами сервер, автоматических фолбэков в чужие каналы нет.
+3. **Ollama (полностью локально).** `SPENDTRACK_LLM_PROVIDER=ollama`; модель — из `llm.offline`
+   (по умолчанию `qwen2.5-coder:3b`). Запросы не покидают машину.
+4. **Бесплатные каналы** — осознанный opt-in: `SPENDTRACK_OPENROUTER_API_KEY` сам включает канал
    OpenRouter (чужой сервер); `SPENDTRACK_FREEL_LLM_API_KEY` сам по себе не включает ничего — он нужен
    лишь вашему локальному прокси при `SPENDTRACK_ALLOW_LOCAL_LLM=1`. Матрица «ключ → канал» —
    в [PRIVACY.md](PRIVACY.md).
 
 ![Настройки](assets/screenshot-settings.png)
 
+## Быстрый ввод с телефона (опционально)
+
+Главный интерфейс и база остаются на компьютере: `spendtrack serve` по умолчанию слушает
+только `127.0.0.1`.
+Для добавления трат с телефона есть отдельный режим — `spendtrack capture-serve`: он отдаёт только
+страницу `/capture`, её статику и `POST /api/transactions`, а `/`, `/approve`, `/settings` и чтение
+API возвращают `403`. POST требует токен (`SPENDTRACK_CAPTURE_TOKEN` или `--token-file`), лимит —
+10 POST в минуту на клиента.
+
+```bash
+# токен храните вне репозитория; значение не печатайте
+spendtrack capture-serve --port 8767 --token-file <файл-с-токеном>
+```
+
+На самой странице код доступа вводится один раз и хранится только в текущей сессии браузера.
+Наружу capture-порт публикуйте только через HTTPS-прокси (Tailscale Serve/Caddy) и указывайте
+в нём **8767, а не 8766**; для прокси задайте `SPENDTRACK_TRUSTED_HOSTS=<ваш-host>`.
+Не включайте Funnel и не пробрасывайте порт в LAN. Это не полноценная PWA: offline-очереди,
+service worker и установки в магазин приложений нет. Подробности и модель угроз —
+[spec/PWA_CAPTURE.md](spec/PWA_CAPTURE.md).
+
 ## Работа в фоне (автозапуск)
 
-Приложение можно запускать автоматически — при входе в систему или загрузке компьютера. Сервер в любом случае
+Приложение можно запускать автоматически — при входе в систему или загрузке компьютера. Сервер по умолчанию
 слушает только `127.0.0.1`; где лежат база и настройки — покажет `spendtrack paths`. Путь к `spendtrack.exe`
 в примерах ниже — стандартный для установки одной командой (`uv tool`); если ставили иначе, подставьте свой.
 
@@ -363,20 +408,22 @@ Register-ScheduledTask -TaskName spendtrack-backup -Force `
 | `spendtrack serve [--port N] [--open]` | запускает интерфейс |
 | `spendtrack capture-serve [--port N] [--token-file FILE]` | отдельный capture-only listener для HTTPS-прокси (8767) |
 | `spendtrack import file.csv --bank auto [--json]` | импорт выписки (отчёт «добавлено/пропущено/подозрительно») |
-| `spendtrack add -23.45 "milk"` | добавить расход вручную |
+| `spendtrack add -23.45 "milk" [--date ГГГГ-ММ-ДД] [--category ...]` | добавить расход вручную |
+| `spendtrack ask "топ-5 категорий" [--month ГГГГ-ММ]` | ответ по цифрам: итог, категория, бюджеты, тренд, топ (без ИИ) |
 | `spendtrack report --month 2026-09` | отчёт за месяц |
 | `spendtrack count` | сколько операций в базе (проверка) |
 | `spendtrack confirm 42 groceries` | подтвердить операцию из очереди по id (как «Одобрить» в UI) |
-| `spendtrack budget` | прогресс по бюджетам |
+| `spendtrack budget [--month ГГГГ-ММ]` | прогресс по бюджетам |
+| `spendtrack goal list \| add \| allocate \| archive` | цели/копилки: список, создание, взнос/изъятие, архив |
 | `spendtrack recurring` | найденные подписки |
 | `spendtrack suggest-rules` | подсказки keyword-правил из ваших правок (read-only) |
-| `spendtrack digest` | дайджест недели и аномалии |
-| `spendtrack export --format csv` | выгрузка CSV/XLSX (`--format xlsx`) |
-| `spendtrack doctor [--share]` | проверка целостности данных (+ анонимная сводка вручную) |
+| `spendtrack digest [--days N]` | дайджест недели и аномалии |
+| `spendtrack export [--format csv\|xlsx] [--month ГГГГ-ММ] [--from/--to]` | выгрузка с фильтрами (по умолчанию CSV) |
+| `spendtrack doctor [--share] [--details]` | проверка целостности (+ анонимная сводка вручную; `--details` — тексты в отчёте) |
 | `spendtrack backup [--copy-to E:\backup] [--drill]` | бэкап базы + копия на другой диск (`--drill` — проверка восстановления) |
 | `spendtrack anonymize выписка.csv\|xlsx [--rows N]` | обезличить выписку для образца в issue |
 | `spendtrack paths` | где лежат база и настройки |
-| `spendtrack llm-status` | какой режим ИИ сейчас |
+| `spendtrack llm-status` | какой режим ИИ сейчас (off/byo/ollama/free) |
 | `spendtrack confidence` | калибровка порога авто-приёма |
 
 ![Дашборд](assets/screenshot-dashboard.png)
@@ -402,15 +449,21 @@ Safari/iOS проверяется вручную, best effort.
 
 ## Разработка
 
+Нужны Python 3.13+ и `uv`; все тесты офлайн, LLM подменяется стабом.
+
 ```bash
-uv run pytest              # unit-тесты (сеть не нужна, LLM подменяется)
-uv run pytest -m e2e       # браузерные тесты (Playwright)
-uv run ruff check .        # как в CI
-uv run pip-audit --skip-editable   # уязвимости зависимостей
-uv lock --check                    # lock-файл актуален
-uv run python scripts/build_css.py # пересборка CSS после правок классов
-uv run python scripts/record_readme_screens.py  # пересъёмка скриншотов README (demo-БД)
-uv run python scripts/record_demo_gif.py        # пересборка лендинг-GIF «импорт → подтверждение → дайджест»
+uv run pytest                              # unit-тесты
+uv run pytest -m e2e                       # браузерные тесты (Playwright)
+uv run ruff check .                        # как в CI
+uv run pip-audit --skip-editable           # уязвимости зависимостей
+uv lock --check                            # lock-файл актуален
+uv run python scripts/build_css.py --check # CSS не разошёлся с классами
+uv run python scripts/contract_delta.py check  # публичный контракт/схема/роуты
+uv run python scripts/ratchet.py check         # метрики производительности
+uv run python scripts/cc_ratchet.py check      # сложность C901
+uv run python scripts/build_css.py             # пересборка CSS после правок классов
+uv run python scripts/record_readme_screens.py # пересъёмка скриншотов README (demo-БД)
+uv run python scripts/record_demo_gif.py       # пересборка лендинг-GIF «импорт → подтверждение → дайджест»
 ```
 
 - Архитектура и решения: [spec/ARCHITECTURE.md](spec/ARCHITECTURE.md) · контур верификации:
@@ -421,16 +474,17 @@ uv run python scripts/record_demo_gif.py        # пересборка ленд�
 
 Local-first personal expense tracker (FastAPI + SQLite + htmx): import bank CSV (T-Bank/Tinkoff and
 YooMoney/Yandex, plus Sber where CSV export is available — for individuals Sber sends CSV by e-mail, while the
-in-app statement is PDF),
-deterministic rule-based categorization with an
-optional bring-your-own LLM fallback, review queue, budgets, subscription detection, a weekly anomaly digest
-and an in-app category/rule editor with light/dark theme — all on your machine, no cloud, no bank APIs. Quick start: `uv sync && uv run spendtrack serve`; demo with
-synthetic data: `uv run python scripts/demo_data.py seed`. Runs as a background service too (Windows Task
-Scheduler/NSSM, macOS launchd, Linux systemd — templates in `deploy/`; see the «Работа в фоне» section).
-Backup and anonymization are built in (`spendtrack backup`, `spendtrack anonymize`); update/uninstall notes are
-in the «Обновление и удаление» section. UI is Russian for now (English localization is on the roadmap).
-Support the project once (Supporter: $25 / 1900 ₽ — your name in the README and release CHANGELOG or anonymous,
-priority attention to your issues); the Boosty link will be enabled at launch.
+in-app statement is PDF), deterministic rule-based categorization with an optional bring-your-own LLM fallback,
+review queue, budgets, savings goals, subscription detection, a weekly anomaly digest, offline Q&A over
+aggregates, and an in-app category/rule editor with light/dark theme — all on your machine, no cloud, no bank
+APIs. Quick start: `uv sync && uv run spendtrack serve`; demo with synthetic data:
+`uv run python scripts/demo_data.py seed`. Runs as a background service too (Windows Task Scheduler/NSSM,
+macOS launchd, Linux systemd — templates in `deploy/`; see the «Работа в фоне» section). Backup and
+anonymization are built in (`spendtrack backup`, `spendtrack anonymize`); update/uninstall notes are in the
+«Обновление и удаление» section. A separate `capture-serve` mode exposes only the `/capture` page for phone
+entry behind an HTTPS proxy; the main UI stays loopback-only. UI is Russian for now (English localization is
+on the roadmap). Support the project once (Supporter: $25 / 1900 ₽ — your name in the README and release
+CHANGELOG or anonymous, priority attention to your issues); the Boosty link will be enabled at launch.
 
 ## Лицензия и поддержка
 
