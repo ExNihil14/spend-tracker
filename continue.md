@@ -10,7 +10,7 @@
   `pytest` **1335 passed**, live uvicorn 70KB chunked→413; ruff/contract/ratchet/cc/pip-audit OK — evidence `spendtrack/REVIEW_APP_2026-12-12.md`; код/спеки/тесты закоммичены (`483b066`).
 - **13.12 (README + Dependabot):** README актуализирован (оглавление, `ask`/цели/ручной ввод,
   capture с телефона, 4 LLM-режима, команды/гейты); docs 34 + full 1335 passed, ruff OK;
-  README закоммичен (`17e4eca`). Dependabot #10/#8 ребейзнуты на main, 5/5 SUCCESS/CLEAN; #14 ждёт rebase.
+  README закоммичен (`17e4eca`); Dependabot #10/#8/#14 вмержены (CI main 5/5, `1b6ae41`); старый red #14 — `filelock`.
 - **09.12 (CI regression PR #14 fixed):** `lint-and-test` PR #14 (`setup-uv 10.4.2`, sha `9954e79`)
   падал на `pip-audit`: `filelock 4.2.4` — серия CVE (фикс до 4.3.x). Обновлены `uv.lock`:
   `filelock 4.2.4 → 4.3.3`, `markdown-it-py 4.2.0 → 4.3.0` (последний также убрал битый
@@ -61,8 +61,8 @@
   в capture-логе 16.11 только startup 10:53, новых 409/записей нет. Phone supervisor:
   12:05/13:01 — hourly restart by design (`watch --limit 3600`), не fault; phone bridge
   supervisor 9357 / daemon 9385 / watch 9490, laptop bridge 12408. Настройки не менял.
-- **Git:** local `main` ahead of `origin/main` (`90f36ff`) на 3 коммита (fix + README + state);
-  worktree clean, untracked `.opencode/skills/modern-web-guidance/`. Push — по команде owner.
+- **Git:** `origin/main = 1b6ae41` (Dependabot #10/#8/#14 merged, CI 5/5); worktree clean,
+  untracked `.opencode/skills/modern-web-guidance/`; state-коммит — локально, push по команде owner.
 - **Capture edge (прод):** отдельный `spendtrack capture-serve` на `127.0.0.1:8767` с
   `CaptureOnlyApp`: path/token решаются независимо от `Host`; `/`, `/approve`, `/settings`
   закрыты на edge; каждый POST требует `SPENDTRACK_CAPTURE_TOKEN`. Запуск — user Startup
